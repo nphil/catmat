@@ -44,7 +44,7 @@ same frames are ignored; fresh `AT+MQTTUNSUB` + `AT+MQTTSUB` over Bluetooth → 
 
 So `CatMatDevice` arms the path after every connect (`on_connected`): a background task opens a
 Bluetooth link through HA's Bluetooth stack (proxies included), sends `AT+MQTTUNSUB=0,"<cmd topic>"` and
-`AT+MQTTSUB=0,"<cmd topic>",1,1000`, and releases the link (3 attempts, 30 s apart, 45 s cap each). Success sets the
+`AT+MQTTSUB=0,"<cmd topic>",1,1000` (5 s reply window each), and releases the link (3 attempts, 30 s apart, 45 s cap each). Success sets the
 diagnostic `binary_sensor.<mat>_controls_ready` (on = armed and subscribed to the command topic); failure raises the Repair issue `commands_not_armed`. The Refresh
 button re-arms when not ready. A reconnect during an attempt starts a new one for the new session. Commands are still
 sent while not armed (they are simply ignored by the mat until then).

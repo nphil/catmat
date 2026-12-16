@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "catmat"
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -52,7 +52,7 @@ QUERY_AFTER_COMMAND = 1.5
 ARM_ATTEMPTS = 3  # Bluetooth re-subscribe attempts after each (re)connect
 ARM_RETRY = 30  # s between attempts
 ARM_TIMEOUT = 45  # s per attempt (connect + two AT lines)
-ARM_WAIT = 3.0  # s to collect each AT reply
+ARM_WAIT = 5.0  # s to collect each AT reply (live: the module sometimes needs more than 3 s)
 SUBSCRIBE_GRACE = 30  # s after connect before a missing command-topic subscription raises a repair issue
 INITIAL_QUERY_RETRY = 5.0
 COMMAND_GAP = 0.2
