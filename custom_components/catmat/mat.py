@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 
@@ -28,6 +29,7 @@ from .const import (
     INITIAL_QUERY_RETRY,
     OPTIMISTIC_WINDOW,
     QUERY_AFTER_COMMAND,
+    SUBSCRIBE_GRACE,
 )
 from .protocol import MatStatus
 
@@ -71,6 +73,27 @@ class CatMatDevice:
         self._cancel_expire: CALLBACK_TYPE | None = None
         self._cancel_check: CALLBACK_TYPE | None = None
         self._cancel_retry: CALLBACK_TYPE | None = None
+        self._cancel_sub_check: CALLBACK_TYPE | None = None
+
+    @property
+    def _issue_id(self) -> str:
+        return f"not_subscribed_{self.entry.entry_id}"
+
+    @callback
+    def _check_subscribed(self, _now: datetime) -> None:
+        """Connected but never subscribed to the command topic: controls cannot work, say so."""
+        self._cancel_sub_check = None
+        if self.connected and not self.link.ready:
+            _LOGGER.warning("Mat %s is connected but not listening for commands; run Reconfigure", self.entry.title)
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                self._issue_id,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="not_subscribed",
+                translation_placeholders={"name": self.entry.title},
+            )
 
     # -- lifecycle ----------------------------------------------------------------------------
 
@@ -80,6 +103,8 @@ class CatMatDevice:
     def stop(self) -> None:
         self._stopped = True
         self._cancel_timers()
+        self._cancel(self._cancel_sub_check)
+        self._cancel_sub_check = None
         self.broker.unregister(self.link)
         self.connected = False
         self._listeners.clear()
@@ -114,11 +139,14 @@ class CatMatDevice:
         _LOGGER.info("Mat %s connected", self.entry.title)
         self._reset_state()
         self.connected = True
+        self._cancel(self._cancel_sub_check)
+        self._cancel_sub_check = async_call_later(self.hass, SUBSCRIBE_GRACE, self._check_subscribed)
         self._notify()
 
     @callback
     def _on_ready(self) -> None:
         """The mat subscribed to its command topic: ask for the first status frame."""
+        ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
         self._spawn(self._async_publish_quietly(protocol.build_query()), "initial query")
         self._cancel(self._cancel_retry)
         self._cancel_retry = async_call_later(self.hass, INITIAL_QUERY_RETRY, self._initial_retry)

@@ -159,8 +159,9 @@ class FakeMat(MqttClient):
         self.username = f"catmat_{mac}"
         self.client_id = self.username
         self.password = password
-        self.command_topic = f"catmat/{mac}/command"
-        self.status_topic = f"catmat/{mac}/status"
+        colon = ":".join(mac[i : i + 2] for i in range(0, 12, 2))
+        self.command_topic = f"device/SK-PetPad-01{colon}/command"
+        self.status_topic = f"device/SK-PetPad-01{colon}/status"
         self.received: list[bytes] = []
         self.reply_to_query = True
         self.status_after_command = False

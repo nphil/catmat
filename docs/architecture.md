@@ -27,10 +27,18 @@ frame, §2.7 semantics), `ble-protocol.md`. Entity keys in `contract.md` must no
 ## How the mat's identity works
 
 Each mat gets its **own MQTT login**, created at setup: client id and username `catmat_<wifi-mac-12hex>`, a random
-password (`secrets.token_urlsafe(18)`, stored in the entry, never logged), topics `catmat/<mac>/command` (HA → mat) and
-`catmat/<mac>/status` (mat → HA). The mat's Wi-Fi MAC comes from `AT+CIPSTAMAC?`, the first thing asked. The Wi-Fi SSID
-and password are only sent to the mat; they are **not** stored in the config entry (the flow keeps them in memory until
-it ends).
+password (`secrets.token_urlsafe(18)`, stored in the entry, never logged), and **vendor-shaped topics**
+`device/<BLE name><mac with colons>/command` (HA → mat) and `.../status` (mat → HA), e.g.
+`device/SK-PetPad-0100:00:5e:00:53:14/command`. The shape is required: on module firmware 1.0.2 the mat subscribed to
+and acknowledged commands on `catmat/<mac>/command`, but none reached the heater controller; the same frames on the
+vendor-shaped topic work (live, 2026-12-15). The mat's Wi-Fi MAC comes from `AT+CIPSTAMAC?`, the first thing asked.
+The Wi-Fi SSID and password are only sent to the mat; they are **not** stored in the config entry (the flow keeps
+them in memory until it ends).
+
+Entries created by 0.1.x (minor version 1) are migrated to the new topics on load (`async_migrate_entry`). Such a mat
+is still subscribed to the old topic only, so it gets a **Repair issue** ("not listening for commands") 30 s after it
+connects without subscribing to the command topic; Reconfigure (or `catmat.send_at` with
+`AT+MQTTSUB=0,"<new topic>",1,1000`) fixes it. The issue clears when the subscription appears.
 
 ## Setup flow (what happens when you add a mat)
 
@@ -61,7 +69,8 @@ it ends).
   `CatMatDevice`, registers its link, forwards the platforms. It never waits for the mat.
 - The mat connects when it likes (it reconnects by itself after power loss or HA restart). `on_connected` → entities
   become available, status is unknown. When the mat subscribes to its command topic (`on_ready`) the integration sends
-  the query `55AA070000CC`, and once more after 5 s if no status arrived.
+  the query `55AA070000CC`, and once more after 5 s if no status arrived. The mat also **pushes a status frame every
+  ~6.03 s on its own** (live), so state never waits on the query.
 - Every status frame (24 bytes, `AA 55 01 …`) replaces the state. Disconnect → state cleared, all entities
   `unavailable` (the `connected` binary sensor goes `off`, never unavailable). No `RestoreEntity`: stale values are
   never shown.
@@ -98,30 +107,48 @@ mat simulator in `tests/fake_mqtt.py`; fake Wi-Fi module behind BLE in `tests/fa
 broker, so the setup hand-over is exercised). Files: `test_protocol`, `test_broker`, `test_device`, `test_config_flow`,
 `test_strings`.
 
+## Advanced actions (protocol testing, full access)
+
+- `catmat.send_frame` (`config_entry_id`, `payload` hex or text, `qos` 0/1, optional `topic`): publish any payload to
+  the mat. No optimistic state, no checks.
+- `catmat.send_at` (`config_entry_id`, `lines`, `wait`): connect over Bluetooth (works while the mat is on Wi-Fi), send
+  AT lines to the Wi-Fi module and return the replies (response-only action). Read-only queries: `AT+GMR`,
+  `AT+CIPSTAMAC?`, `AT+MQTTSUB?`, `AT+MQTTCONN?`, `AT+CMD?` (the reply is cut off after ~24 entries over Bluetooth).
+  Lines like `AT+MQTTSUB=...`, `AT+CWJAP=...`, `AT+RESTORE` change the mat's network settings.
+- Debug logging (`custom_components.catmat: debug`) shows every frame (`TX`/`RX` hex) and the MQTT session
+  (CONNECT, SUBSCRIBE filters, PUBLISH in/out, PUBACK).
+
 ## Verified vs not verified
 
 Verified by tests: frame bytes against the documented layout, parser, broker behaviour against an independent MQTT
 client, config/reconfigure flows with every error path, entity behaviour end to end, no actuation on connect, timers
-cleaned up, redaction, card registration call.
+cleaned up, redaction, card registration call, 0.1 → 0.2 entry migration, the not-subscribed repair issue.
 
-**Not verified against the real mat** (no connection to it was allowed): everything marked `[ASSUMPTION]` below. The
-first live run should watch the log (`custom_components.catmat` at debug) and check the five points in bold.
+**Verified live on the owner's mat (2026-12-15, module `AT+GMR`: ESP32-C2, bin 1.0.2, IDF 5.3.2, built 2026-09-11):**
+Bluetooth setup end to end (Wi-Fi `HomeNet`, broker 192.168.1.10:18884, own login), status frames, the mat's
+6 s push, MAC reply format `+CIPSTAMAC:"00:00:5e:00:53:14"`, plain-TCP local broker, QoS 1 PUBACKs, and on the
+vendor-shaped topic: temperature (any integer 27–55 °C is taken, e.g. 29, 31, 33), off and on (`55AA0100`/`0101`,
+confirmed on the controller), display unit. No internet attempts from the mat (router flow log).
 
-## Protocol assumptions
+## Protocol facts and remaining assumptions
 
-1. Status payload is the raw 24 bytes (also accepted as 48 ASCII hex characters).
-2. The mat publishes status only on query or on change, hence the post-command query.
-3. A 0.2 s gap between frames is safe for the mat.
-4. **The module follows ESP-AT escaping (`\"`, `\,`, `\\`) in AT strings.**
-5. A whole AT line per BLE write (chunked only above the characteristic's write size) is accepted; the module
-   reassembles by CRLF.
-6. **The reply to `AT+CIPSTAMAC?` is `+CIPSTAMAC:"xx:xx:xx:xx:xx:xx"`** and that MAC works as an identifier.
-7. **The module accepts a non-vendor broker, plain TCP, and our client id, username and topics.**
-8. The module's MQTT clean-session behaviour is unknown, so subscriptions persist only for `clean_session=0` connections;
-   readiness is taken from a SUBSCRIBE actually seen.
-9. Timer bytes 9/10 are hours/minutes of the timer value or remaining time (undetermined which).
-10. Unit byte: `00` = °C, anything else = °F. Temperatures in the status frame are °C either way.
+1. Status payload is the raw 24 bytes, trailer `BB` (live). Commands end in `CC`. No checksum.
+2. The mat pushes status every ~6 s regardless; the post-command query only speeds up confirmation.
+3. A 0.2 s gap between frames is safe for the mat. [ASSUMPTION, no problem seen]
+4. The module follows ESP-AT escaping (`\"`, `\,`, `\\`) in AT strings. [ASSUMPTION: the live SSID needed none]
+5. A whole AT line per BLE write is accepted (live). The module echoes each command before its reply.
+6. The reply to `AT+CIPSTAMAC?` is `+CIPSTAMAC:"xx:xx:xx:xx:xx:xx"` (live).
+7. The module accepts a non-vendor broker, plain TCP, our client id and username (live). **Command topic must be
+   vendor-shaped** (live); the status topic is whatever `AT+MQTTPUBSET` set.
+8. Clean-session behaviour: after an HA restart the mat re-subscribes by itself (live). Whether a subscription added
+   with `AT+MQTTSUB` survives a mat power cycle is not yet tested.
+9. Status bytes 9/10 are the **remaining** auto-off time, hours and minutes, counting down each minute (live).
+10. Unit byte: `00` = °C, `01` = °F (live). Temperatures in the status frame are integer °C either way (live: `0x30`
+    = 48 °C shown as 118 °F on the controller).
 11. A bare `OK` is not accepted for the subscribe step; a SUBSCRIBE seen by the broker counts instead.
 12. Provisioning refuses an empty Wi-Fi password, like the vendor app.
-13. Sleep-stage range 27–54 °C, target range 27–55 °C.
-14. **Clock sync rule: >120 s drift (mod 12 h), at most every 10 min.**
+13. Sleep-stage range 27–54 °C, target range 27–55 °C (any integer accepted, live for target).
+14. Clock: status bytes 11/12 stayed `00:00` and a `55AA10hhmmCC` sync sent on the wrong topic had no effect; whether
+    the mat keeps time once the sync arrives on the right topic is not yet observed.
+15. The controller's own +/- buttons step through 12 levels (82, 86, 91, 95, 100, 104, 109, 113, 118, 122, 127,
+    131 °F); its display shows the **measured** temperature, which flaps by a degree or two.

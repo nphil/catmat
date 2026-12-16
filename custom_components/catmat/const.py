@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "catmat"
-VERSION = "0.1.3"
+VERSION = "0.2.0"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -49,6 +49,7 @@ MAX_HOURS = 23
 # Runtime timing (seconds)
 OPTIMISTIC_WINDOW = 3.0
 QUERY_AFTER_COMMAND = 1.5
+SUBSCRIBE_GRACE = 30  # s after connect before a missing command-topic subscription raises a repair issue
 INITIAL_QUERY_RETRY = 5.0
 COMMAND_GAP = 0.2
 CLOCK_SYNC_TOLERANCE = 120  # seconds, like the vendor app

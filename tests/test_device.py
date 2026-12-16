@@ -9,14 +9,14 @@ import time as pytime
 from unittest.mock import AsyncMock, patch
 
 import pytest
-from pytest_homeassistant.common import async_fire_time_changed
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 
 from homeassistant.components.diagnostics import REDACTED
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er, issue_registry as ir
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
@@ -137,6 +137,29 @@ async def test_no_query_until_the_mat_has_subscribed(hass, entry, mat) -> None:
     mat.send(_packet(0x82, b"\x00\x07" + len(mat.command_topic).to_bytes(2, "big") + mat.command_topic.encode() + b"\x01"))
     await until(lambda: len(mat.received) == 1)
     assert mat.received[0].hex().upper() == QUERY
+
+
+async def test_mat_not_subscribed_raises_a_repair_issue_until_it_subscribes(hass, entry, mat) -> None:
+    await mat.go_online(async_get_broker(hass).port, subscribe=False)
+    await until(lambda: entry.runtime_data.connected)
+    issue_id = f"not_subscribed_{entry.entry_id}"
+    await _fire(hass, 31)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
+    mat.send(_packet(0x82, b"\x00\x07" + len(mat.command_topic).to_bytes(2, "big") + mat.command_topic.encode() + b"\x01"))
+    await until(lambda: ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None)
+
+
+async def test_entry_from_0_1_moves_to_vendor_shaped_topics(hass, socket_enabled, free_port) -> None:
+    old = make_entry(free_port)
+    data = {**old.data, "command_topic": f"catmat/{MAC}/command", "status_topic": f"catmat/{MAC}/status"}
+    old = MockConfigEntry(domain=DOMAIN, unique_id=ADDRESS, title="Mat", data=data, minor_version=1)
+    old.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(old.entry_id)
+    await hass.async_block_till_done()
+    assert old.minor_version == 2
+    assert old.data["command_topic"] == "device/SK-PetPad-0100:00:5e:00:53:14/command"
+    assert old.data["status_topic"] == "device/SK-PetPad-0100:00:5e:00:53:14/status"
+    await hass.config_entries.async_unload(old.entry_id)
 
 
 async def test_going_offline_makes_everything_unavailable(hass, entry, mat) -> None:

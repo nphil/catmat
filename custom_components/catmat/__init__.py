@@ -21,7 +21,20 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util.hass_dict import HassKey
 
-from .const import CARD_FILE, CARD_STATIC_BASE, CONF_BROKER_PORT, DOMAIN, PLATFORMS, VERSION
+from . import protocol
+from .const import (
+    BLE_NAME_PREFIX,
+    CARD_FILE,
+    CARD_STATIC_BASE,
+    CONF_BROKER_PORT,
+    CONF_COMMAND_TOPIC,
+    CONF_NAME_BLE,
+    CONF_STATUS_TOPIC,
+    CONF_WIFI_MAC,
+    DOMAIN,
+    PLATFORMS,
+    VERSION,
+)
 from .mat import CatMatDevice
 from .provisioning import ProvisioningError, async_at_dialogue
 from .shared import PortMismatchError, async_acquire_broker, async_release_broker
@@ -103,6 +116,25 @@ async def _async_register_card(hass: HomeAssistant) -> None:
         add_extra_js_url(hass, f"{CARD_STATIC_BASE}/{CARD_FILE}?v={VERSION}")
     else:
         _LOGGER.warning("The frontend is not loaded; add %s/%s as a dashboard resource by hand", CARD_STATIC_BASE, CARD_FILE)
+
+
+async def async_migrate_entry(hass: HomeAssistant, entry: CatMatConfigEntry) -> bool:
+    """1.1 -> 1.2: vendor-shaped topics (`device/<BLE name><mac>/...`); the mat ignores commands on others.
+
+    A mat set up on 1.1 is still subscribed to the old topic only: run Reconfigure once (or send the
+    `AT+MQTTSUB` line for the new topic with `catmat.send_at`) so it also subscribes to the new one.
+    """
+    if entry.version != 1:
+        return False
+    if entry.minor_version < 2:
+        mac = protocol.normalize_mac(entry.data[CONF_WIFI_MAC]) or ""
+        identity = protocol.identity_for_mac(mac, entry.data.get(CONF_NAME_BLE, BLE_NAME_PREFIX))
+        hass.config_entries.async_update_entry(
+            entry,
+            data={**entry.data, CONF_COMMAND_TOPIC: identity.command_topic, CONF_STATUS_TOPIC: identity.status_topic},
+            minor_version=2,
+        )
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: CatMatConfigEntry) -> bool:

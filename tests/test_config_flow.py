@@ -106,8 +106,8 @@ async def test_bluetooth_discovery_sets_up_a_working_mat(hass, ble, free_port) -
     assert data["address"] == ADDRESS
     assert data["wifi_mac"] == "00:00:5e:00:53:14"
     assert data["mqtt_username"] == f"catmat_{MAC}"
-    assert data["command_topic"] == f"catmat/{MAC}/command"
-    assert data["status_topic"] == f"catmat/{MAC}/status"
+    assert data["command_topic"] == "device/SK-PetPad-0100:00:5e:00:53:14/command"
+    assert data["status_topic"] == "device/SK-PetPad-0100:00:5e:00:53:14/status"
     assert (data["broker_host"], data["broker_port"]) == ("127.0.0.1", free_port)
     assert len(data["mqtt_password"]) >= 20
     assert WIFI_PASSWORD not in json.dumps(data) and "HomeNet" not in json.dumps(data)
@@ -118,7 +118,7 @@ async def test_bluetooth_discovery_sets_up_a_working_mat(hass, ble, free_port) -
     assert prefixes == ["AT+CIPSTAMAC", "AT+CWJAP", "AT+MQTTUSERCFG", "AT+MQTTCONN", "AT+MQTTSUB", "AT+MQTTPUBSET"]
     assert ble.lines[1] == f'AT+CWJAP="HomeNet","{WIFI_PASSWORD}"'
     assert ble.lines[3] == f'AT+MQTTCONN=0,"127.0.0.1",{free_port},1'
-    assert ble.lines[5] == f'AT+MQTTPUBSET=0,"catmat/{MAC}/status",1,0'
+    assert ble.lines[5] == 'AT+MQTTPUBSET=0,"device/SK-PetPad-0100:00:5e:00:53:14/status",1,0'
     assert all(w.endswith(b"\r\n") for w in ble.writes) and not any(ble.write_responses)
     assert ble.disconnected and ble.notify_stopped
 

@@ -65,6 +65,7 @@ class ProvisionRequest:
     port: int
     mqtt_password: str = field(repr=False)
     expected_mac: str | None = None  # set when re-provisioning a known mat
+    ble_name: str = "SK-PetPad-01"  # advertised name; part of the vendor-shaped MQTT topics
 
 
 @dataclass(frozen=True, slots=True)
@@ -200,7 +201,7 @@ async def async_provision(
             raise ProvisioningError("mat_error", STAGE_MAC)
         if request.expected_mac is not None and mac != request.expected_mac:
             raise ProvisioningError("mac_mismatch", STAGE_MAC)
-        identity = protocol.identity_for_mac(mac)
+        identity = protocol.identity_for_mac(mac, request.ble_name)
         link = prepare(identity)
         connects, subscribes = link.connects, link.subscribes
 

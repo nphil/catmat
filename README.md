@@ -3,8 +3,11 @@
 Local Home Assistant control for the **DiroPet PL45-45 heated cat bed** (18 × 18 in, sold with the *Syncker* app,
 Bluetooth name `SK-PetPad-01`). No vendor cloud, no account, no app, no MQTT add-on: the mat talks only to Home Assistant.
 
-> Status: early. Verified in tests against a simulated mat. Live verification on one real unit is in progress; see
-> [docs/architecture.md](docs/architecture.md) for what is proven and what is still an assumption.
+> Status: working on one real unit (Wi-Fi module firmware 1.0.2): setup, live status, temperature, on/off and display
+> unit verified on the mat. See [docs/architecture.md](docs/architecture.md) for what is proven and what is not yet.
+>
+> **Upgrading from 0.1.x:** controls need the mat to listen on a new topic. If Home Assistant shows a Repair issue
+> "not listening for commands", open the mat under Settings → Devices & services → CatMat and choose **Reconfigure**.
 
 ## How it works
 
@@ -34,6 +37,9 @@ then accept the discovered "SK-PetPad" device under **Settings → Devices & ser
 | Sleep stages 1–4 | Temperatures the Sleep mode steps through |
 | Display unit | °C or °F on the mat's own controller |
 | Connected | Whether the mat is online |
+
+Advanced actions: `catmat.send_frame` (send any frame) and `catmat.send_at` (talk to the mat's Wi-Fi module over
+Bluetooth); see [docs/architecture.md](docs/architecture.md#advanced-actions-protocol-testing-full-access).
 
 Card: `custom:catmat-card` is registered automatically.
 
