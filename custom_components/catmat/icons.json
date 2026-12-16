@@ -1,42 +1,93 @@
 {
   "entity": {
     "binary_sensor": {
-      "connected": { "default": "mdi:wifi-off", "state": { "on": "mdi:wifi" } }
+      "connected": {
+        "default": "mdi:wifi-off",
+        "state": {
+          "on": "mdi:wifi"
+        }
+      }
     },
     "button": {
-      "refresh": { "default": "mdi:refresh" }
+      "refresh": {
+        "default": "mdi:refresh"
+      }
     },
     "climate": {
-      "mat": { "default": "mdi:paw" }
+      "mat": {
+        "default": "mdi:paw"
+      }
     },
     "number": {
-      "timer": { "default": "mdi:timer-outline" },
-      "schedule_duration": { "default": "mdi:timelapse" },
-      "sleep_stage_1": { "default": "mdi:numeric-1-circle-outline" },
-      "sleep_stage_2": { "default": "mdi:numeric-2-circle-outline" },
-      "sleep_stage_3": { "default": "mdi:numeric-3-circle-outline" },
-      "sleep_stage_4": { "default": "mdi:numeric-4-circle-outline" }
+      "timer": {
+        "default": "mdi:timer-outline"
+      },
+      "schedule_duration": {
+        "default": "mdi:timelapse"
+      },
+      "sleep_stage_1": {
+        "default": "mdi:numeric-1-circle-outline"
+      },
+      "sleep_stage_2": {
+        "default": "mdi:numeric-2-circle-outline"
+      },
+      "sleep_stage_3": {
+        "default": "mdi:numeric-3-circle-outline"
+      },
+      "sleep_stage_4": {
+        "default": "mdi:numeric-4-circle-outline"
+      }
     },
     "select": {
       "schedule_repeat": {
         "default": "mdi:repeat",
-        "state": { "once": "mdi:repeat-once", "daily": "mdi:repeat" }
+        "state": {
+          "once": "mdi:repeat-once",
+          "daily": "mdi:repeat"
+        }
       },
       "display_unit": {
         "default": "mdi:thermometer",
-        "state": { "celsius": "mdi:temperature-celsius", "fahrenheit": "mdi:temperature-fahrenheit" }
+        "state": {
+          "celsius": "mdi:temperature-celsius",
+          "fahrenheit": "mdi:temperature-fahrenheit"
+        }
       }
     },
     "sensor": {
-      "timer_remaining": { "default": "mdi:timer-sand" }
+      "timer_remaining": {
+        "default": "mdi:timer-sand"
+      }
     },
     "switch": {
-      "fast_heat": { "default": "mdi:fire-off", "state": { "on": "mdi:fire" } },
-      "sleep_mode": { "default": "mdi:sleep-off", "state": { "on": "mdi:sleep" } },
-      "schedule": { "default": "mdi:calendar-remove", "state": { "on": "mdi:calendar-clock" } }
+      "fast_heat": {
+        "default": "mdi:fire-off",
+        "state": {
+          "on": "mdi:fire"
+        }
+      },
+      "sleep_mode": {
+        "default": "mdi:sleep-off",
+        "state": {
+          "on": "mdi:sleep"
+        }
+      },
+      "schedule": {
+        "default": "mdi:calendar-remove",
+        "state": {
+          "on": "mdi:calendar-clock"
+        }
+      }
     },
     "time": {
-      "schedule_start": { "default": "mdi:clock-start" }
+      "schedule_start": {
+        "default": "mdi:clock-start"
+      }
+    }
+  },
+  "services": {
+    "send_frame": {
+      "service": "mdi:console-line"
     }
   }
 }

@@ -118,7 +118,7 @@ into an upper-case hex string and matched on the prefix.
 |---|---|---|
 | Query base data (sent on connect and when the controller opens, never periodically) | `55AA070000CC` | `PetBedDevice::queryBaseData` 0x834834; callers `on_mqtt_device_connected_success.dart` 0xa062b8/0xa06320/0xa06388 and the controller init 0x83493c |
 | Set target temperature | `55AA02` `H(temp)` `00CC` | `temperatureSettingControl` (PetPad) 0x9f7704 |
-| Start / pause | `55AA010100CC` / `55AA010000CC` | `startPauseControl` 0xc4a734 |
+| Start / pause (the only power-like command in the app; the UI "On/Off" button sends it) | `55AA010100CC` = on / start, `55AA010000CC` = off / pause. Live test: neither changed a heating mat, so the PetPad firmware may ignore it (see 2.7) | `startPauseControl` 0xc4a734 (the only `55AA01` builder reachable from the PetPad controller); `updateIsOn` 0xc4f5f0 |
 | Temperature unit (C/F) | `55AA030000CC` / `55AA030100CC` | `temperatureUnitSwitching` 0xc4cb10 |
 | Fast heat on/off | `55AA040100CC` / `55AA040000CC` | `fastHeatControl` 0xc4a1e8 |
 | Timer | `55AA05` `H(x)` `00CC` | `setTimer` (PetPad) 0xc4fe94 |
@@ -138,14 +138,14 @@ Field names are the app's UI semantics taken from the controller; offsets are `R
 |---|---|---|---|---|
 | 0–1 | `AA 55` | – | magic | `handleStatusMessage` 0xf34610 |
 | 2 | `01` | – | message type: base data | same |
-| 3 | `01` = true | `field_17` | heating running (start/pause) | `startPauseControl`; controller `updateIsOn` 0xc4f5f0 |
-| 4 | int | `field_27` | target temperature (stored as double) | `updateSelectedTemp` 0xc5215c → `temperatureSettingControl` |
+| 3 | `01` = true | `field_17` | "on" flag that drives the power icon (start/pause). Live: it did not follow `55AA0100/01` on a heating mat, see 2.7 | `startPauseControl`; controller `updateIsOn` 0xc4f5f0; `parseBaseData` 0xf3474c |
+| 4 | int, °C | `field_27` | target temperature, integer °C as the mat reports it. The mat quantizes requests to its own 2.5 °C levels (see 2.7), so this is not always the value last sent | `parseBaseData` 0xf34790 (hex → int → double, no scaling) |
 | 5 | int | `field_2b` | measured (current) temperature, °C. This is the big centre number in the UI | `CircleTemperatureWidget.build` 0x9f6830 |
 | 6 | `00` = true | `field_23` | unit flag: `00` = °C, `01` = °F (the UI maps `true` to °C; the command `0300` also means °C) | `CircleTemperatureWidget` unit label 0x9f6a90; `temperatureUnitSwitching` 0xc4cb10 |
 | 7 | `01` = true | `field_1f` | fast heat active | `updatefastHeat` 0xc4f19c |
 | 8 | `01` = true | `field_1b` | sleep mode active | `updateSleepStart` 0xc4f3b8 |
-| 9 | int | `field_3f` | timer, hours | `TimerSwitch_One` closure 0xc4ff48 (formats `HH:MM`) |
-| 10 | int | `field_43` | timer, minutes | same |
+| 9 | int | `field_3f` | timer, **remaining** hours (live capture: counts down; the app shows it as `HH:MM`) | `TimerSwitch_One` closure 0xc4ff48; live observation |
+| 10 | int | `field_43` | timer, **remaining** minutes (counts down each minute) | same |
 | 11–12 | int, int | not stored | device clock hour, minute, fed to `syncTimeIfNeeded`; a mismatch triggers `55AA10…CC` | `syncTimeIfNeeded`, `setCurrentTime` 0xf35134 |
 | 13–16 | int ×4 | `field_2f`, `33`, `37`, `3b` | sleep stage 1–4 target temperatures, °C | `updateSleepMolde` 0xc522d4; `SleepTempSettingPage.build` 0xc52a28 |
 | 17–18 | int, int | `field_47`, `4b` | reservation start hour, minute | `setReservationMode` 0x9f8524; `_SetModePageState._syncFromDevice` 0xb61920 |
@@ -171,11 +171,11 @@ Wire values are plain decimal ints in `H()` hex, one byte. In this section `true
 
 | Function | Wire encoding and range | Evidence |
 |---|---|---|
-| Target temperature (`55AA02`) | Integer °C, **27–55, step 1** (29 values). The dial maps angle to `27 + angle/360*28`, then `clamp(27,55).round()`. The unit flag never changes the wire value: in °F mode the UI converts `trunc(c*9/5+32)` for display and converts back before sending. No lookup table of "levels" exists. Debounced slider. | `CircleTemperatureWidget._updateTemperatureFromPosition` 0x9f7278; `PetBedController.snapTemperature` 0x9f3e40; `_setTemperature` 0x9f74c0; `celsiusToFahrenheitTruncate` 0x9f3a28 |
-| Status byte 4 / 5 | Byte 4 = target °C (drives dial thumb and "Set Temp" label). Byte 5 = measured °C (centre number; colour thresholds 40/45/55 in the widget). Both always °C; the UI converts when the unit flag is °F. | `initState` 0xb61440; build 0x9f6830/0x9f6c00 |
+| Target temperature (`55AA02`) | **The app sends an integer °C, 27–55, step 1, with no level table.** Sequence: the dial angle gives `27 + angle/360*28` (`_updateTemperatureFromPosition` 0x9f7278); `snapTemperature` 0x9f3e40 is only `clamp(27.0, 55.0)` then `round()` (no list, no 2.5 step); `_setTemperature` 0x9f74c0 stores the result, debounces, and `temperatureSettingControl` 0x9f7704 emits `55AA02 H(int(temp)) 00 CC`. The dial itself always works in °C (the °F mode only changes labels, `trunc(c*9/5+32)`), so the unit flag never changes the wire value. **The 12 levels are therefore firmware behaviour**, not app behaviour: the mat quantizes whatever byte it receives (live: 31 → reported 30). Which rounding it uses (nearest or floor) and which integer it reports for the half-degree levels (32.5, 37.5, 42.5, 47.5) is not in the app. [INFERENCE] See the table below. | `CircleTemperatureWidget` 0x9f7278/0x9f74c0; `PetBedController.snapTemperature` 0x9f3e40; `temperatureSettingControl` 0x9f7704 |
+| Status byte 4 / 5 | Byte 4 = target, byte 5 = measured. Both are parsed as hex → int → double with no scaling, so they are integer °C on the wire (live: byte 4 = 30 for the 30 °C level). The UI converts to °F only for display. | `parseBaseData` 0xf34790 / 0xf347fc; build 0x9f6830/0x9f6c00 |
 | Unit flag | Command `55AA0300…` = °C, `55AA0301…` = °F. Status byte 6: `00` = °C, `01` = °F. Display only. The controller flips its local flag first, then sends the new value. | `updateTempType` 0xc52988 → `temperatureUnitSwitching` 0xc4cb10; `parseBaseData` 0xf346cc |
-| Power | No separate power concept: "On/Off" is start/pause `55AA01 01|00` (status byte 3). | `updateIsOn` 0xc4f5f0 |
-| Timer (`55AA05 H(h) 00`) | **Hours, 1–23 whole hours.** The picker is opened with `minHour=1`, `maxMinute=0`; the callback forces `max(h,1)`. The UI never sends 0 or minutes. Status bytes 9/10 = hours/minutes, shown as `HH:MM`. Remaining-countdown vs set value is not distinguishable statically. [INFERENCE] whether 0 cancels the timer. | `TimerSwitch_One` closures 0xc4fc00/0xc4fd38; `TimeSelectDialog.route` 0x9f5ebc; `setTimer` 0xc4fe94 |
+| Power | The app has **no other power command**. The only On/Off control is the status-bar "On/Off" button → `updateIsOn` 0xc4f5f0: it flips the local `isOn` (`eor #0x10`) and sends `startPauseControl(newValue)`: new value true → `55AA010100CC`, false → `55AA010000CC`. Byte polarity was checked three independent ways (this frame pair, the unit pair against status byte 6, and the reservation duration picker that needs `minHour=1`); the bool test `tbnz w,#4` is taken when the bool is false. Status byte 3 → `field_17` (`== "01"`) drives the power icon. No other `55AA01…` frame exists for the PetPad, and no frame is sent before it. So the app does exactly what was sent live, and the mat did not obey. Hypotheses, all [INFERENCE]: firmware ignores it while a timer or fast-heat/sleep program runs; firmware needs a temperature command first; this firmware revision does not honour it from the broker. Test: send `55AA010000CC` in a state without a timer or program and watch byte 3. | `updateIsOn` 0xc4f5f0; `ControlButtons` closure 0xc4f5a0 and build 0xc4f4a4–0xc4f57c; `startPauseControl` 0xc4a734; `parseBaseData` 0xf3474c |
+| Timer (`55AA05 H(h) 00`) | **Command: whole hours 1–23.** The picker is opened with `minHour=1`, `maxMinute=0`; the callback forces `max(h,1)`; the UI never sends 0 or minutes. **Status bytes 9/10 are the remaining countdown** (live: 13:02, 12:58, … falling each minute), hours then minutes; the app shows `HH:MM`. The app also writes the set hours into `field_3f` optimistically before the first status frame. [INFERENCE] whether 0 cancels a running timer. | `TimerSwitch_One` closures 0xc4fc00/0xc4fd38/0xc4ff48; `TimeSelectDialog.route` 0x9f5ebc; `setTimer` 0xc4fe94 |
 | Fast heat (`55AA04 01|00`) and sleep (`55AA06 01|00`) | Independent toggles. The UI has no mutual exclusion, does not turn heating on, and changes neither target temp nor timer locally. What the firmware does (55 °C for 1 h then 50 °C; staged sleep decline) is not in the app. [INFERENCE] firmware enforces the exclusion. | `updatefastHeat` 0xc4f19c; `updateSleepStart` 0xc4f3b8; ControlButtons closures 0xc4f14c/0xc4f368 |
 | Sleep stages (`55AA11 t1 t2 t3 t4`) | **Four temperatures, °C, slider 27–54** (shown as 80.6–129.2 °F in °F mode, converted back via `fahrenheitToCelsius`). The page labels are Stage 1–4. There is **no duration in the frame**: durations are fixed in firmware. [INFERENCE] they match the product claim of an 8 h stepped decline. Status bytes 13–16 are the same four values in order. Defaults were not recovered. | `SleepTempSettingPage.build` 0xc52a28 (stage 1–4 ← controller `27,2b,2f,33`); slider bounds 0xc534fc/0xc53540; `PetBedController.updateTemp` 0xc4ea4c; `saveSleepTemp` 0xc53764 |
 | Reservation (`55AA08 sh sm dh dm R E`) | `sh:sm` = start time (0–23 : 0–59, any minute). `dh:dm` = **duration** (hours 1–23, minutes 0 from the UI picker: `minHour=1`, `maxMinute=0`; the page clamps the hour to 1–23). `R` = repeat: `01` = every day, `00` = only once. `E` = enabled: `01`/`00`; `_save` always sends `01`; `updateReservationEnabled` resends the stored five values with the new `E`. Status bytes 17–22 mirror these six in the same order. The end time is not sent: the app computes `(start + duration) mod 24 h`. | `_SetModePageState._save` 0x9f840c; `_openTimeDialog` 0x9f634c; `setReservationMode` 0x9f8524; `calculateEndTime` 0x9f58d8; `_RepeatMode` instances (`everyDay`=1, `once`=0) |
@@ -183,7 +183,26 @@ Wire values are plain decimal ints in `H()` hex, one byte. In this section `true
 | Errors / faults | None. The status frame has no error, overheat or sensor-fault field, byte 23 is unread, and no fault strings exist in the PetPad UI or parser. [INFERENCE] the firmware handles faults silently or via the temperature bytes. | `parseBaseData`; PetPad UI sources |
 | Polling and echo | The app sends `55AA070000CC` on connect and when the controller opens, never on a timer. Commands update the local state optimistically (for example `setTime` writes `field_3f` immediately), so the app does not need a status reply after each command. Whether the mat publishes status after each command or only on query is not observable. | `on_mqtt_device_connected_success.dart`; controller `setTime` 0xc4fdf8; open question 4 |
 
-Confirm on hardware: the 27–55 step-1 range (the code has no table of preset levels), the timer "0 = off" case, and what bytes 9/10 hold while a timer runs.
+Level table (firmware levels from the live controller). Only the 30 °C row is confirmed on the wire; the rest is what the app would send and what the mat probably reports.
+
+| Level | °C | °F (mat display, rounded) | Byte the app sends (`55AA02`) | Status byte 4 |
+|---|---|---|---|---|
+| 1 | 27.5 | 82 | `1B` (27) or `1C` (28) [INFERENCE] | `1B` or `1C` [INFERENCE] |
+| 2 | 30 | 86 | `1E` (30) | `1E` (30), confirmed live |
+| 3 | 32.5 | 91 | `20` (32) or `21` (33) | unknown, `20` or `21` |
+| 4 | 35 | 95 | `23` (35) | `23` [INFERENCE] |
+| 5 | 37.5 | 100 | `25` (37) or `26` (38) | unknown |
+| 6 | 40 | 104 | `28` (40) | `28` [INFERENCE] |
+| 7 | 42.5 | 109 | `2A` (42) or `2B` (43) | unknown |
+| 8 | 45 | 113 | `2D` (45) | `2D` [INFERENCE] |
+| 9 | 47.5 | 118 | `2F` (47) or `30` (48) | unknown |
+| 10 | 50 | 122 | `32` (50) | `32` [INFERENCE] |
+| 11 | 52.5 | 127 | `34` (52) or `35` (53) | unknown |
+| 12 | 55 | 131 | `37` (55) | `37` [INFERENCE] |
+
+The app's own °F label for a reported byte is `trunc(c*9/5+32)`: for 32 it shows 89 where the mat shows 91. A Home Assistant integration should map levels itself. Sleep stage temperatures (`55AA11`) are plain integer °C, slider 27–54, probably quantized by the firmware too. [INFERENCE]
+
+Confirm on hardware: the byte the mat reports for each half-degree level, its rounding rule for requests between levels, the timer "0 = off" case, and whether `55AA01` works in any state.
 
 ## 3. HTTP API (names and parameters only)
 

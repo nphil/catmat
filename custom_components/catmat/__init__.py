@@ -9,11 +9,13 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+import voluptuous as vol
+
 from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util.hass_dict import HassKey
@@ -30,10 +32,36 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _CARD_REGISTERED: HassKey[bool] = HassKey("catmat_card_registered")
 
+SERVICE_SEND_FRAME = "send_frame"
+SEND_FRAME_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Required("payload"): cv.string,
+        vol.Optional("as_text", default=False): cv.boolean,
+        vol.Optional("qos", default=1): vol.All(vol.Coerce(int), vol.In((0, 1))),
+    }
+)
+
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Serve the bundled Lovelace card and load it on every dashboard (once per Home Assistant run)."""
     await _async_register_card(hass)
+
+    async def _send_frame(call: ServiceCall) -> None:
+        entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
+        if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_loaded")
+        text: str = call.data["payload"]
+        if call.data["as_text"]:
+            payload = text.encode()
+        else:
+            try:
+                payload = bytes.fromhex(text.replace(" ", ""))
+            except ValueError as err:
+                raise ServiceValidationError(translation_domain=DOMAIN, translation_key="bad_hex") from err
+        await entry.runtime_data.async_send_raw(payload, call.data["qos"])
+
+    hass.services.async_register(DOMAIN, SERVICE_SEND_FRAME, _send_frame, schema=SEND_FRAME_SCHEMA)
     return True
 
 

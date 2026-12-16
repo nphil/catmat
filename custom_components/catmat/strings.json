@@ -68,42 +68,76 @@
   },
   "entity": {
     "binary_sensor": {
-      "connected": { "name": "Connected" }
+      "connected": {
+        "name": "Connected"
+      }
     },
     "button": {
-      "refresh": { "name": "Refresh" }
+      "refresh": {
+        "name": "Refresh"
+      }
     },
     "climate": {
-      "mat": { "name": "Mat" }
+      "mat": {
+        "name": "Mat"
+      }
     },
     "number": {
-      "timer": { "name": "Timer" },
-      "schedule_duration": { "name": "Schedule duration" },
-      "sleep_stage_1": { "name": "Sleep stage 1" },
-      "sleep_stage_2": { "name": "Sleep stage 2" },
-      "sleep_stage_3": { "name": "Sleep stage 3" },
-      "sleep_stage_4": { "name": "Sleep stage 4" }
+      "timer": {
+        "name": "Timer"
+      },
+      "schedule_duration": {
+        "name": "Schedule duration"
+      },
+      "sleep_stage_1": {
+        "name": "Sleep stage 1"
+      },
+      "sleep_stage_2": {
+        "name": "Sleep stage 2"
+      },
+      "sleep_stage_3": {
+        "name": "Sleep stage 3"
+      },
+      "sleep_stage_4": {
+        "name": "Sleep stage 4"
+      }
     },
     "select": {
       "schedule_repeat": {
         "name": "Schedule repeat",
-        "state": { "once": "Once", "daily": "Every day" }
+        "state": {
+          "once": "Once",
+          "daily": "Every day"
+        }
       },
       "display_unit": {
         "name": "Display unit",
-        "state": { "celsius": "Celsius", "fahrenheit": "Fahrenheit" }
+        "state": {
+          "celsius": "Celsius",
+          "fahrenheit": "Fahrenheit"
+        }
       }
     },
     "sensor": {
-      "timer_remaining": { "name": "Timer remaining" }
+      "timer_remaining": {
+        "name": "Timer remaining"
+      }
     },
     "switch": {
-      "fast_heat": { "name": "Fast heat" },
-      "sleep_mode": { "name": "Sleep mode" },
-      "schedule": { "name": "Schedule" }
+      "fast_heat": {
+        "name": "Fast heat"
+      },
+      "sleep_mode": {
+        "name": "Sleep mode"
+      },
+      "schedule": {
+        "name": "Schedule"
+      }
     },
     "time": {
-      "schedule_start": { "name": "Schedule start" }
+      "schedule_start": {
+        "name": "Schedule start"
+      }
     }
   },
   "exceptions": {
@@ -118,6 +152,36 @@
     },
     "port_in_use": {
       "message": "Cannot listen on port {port}: {error}"
+    },
+    "entry_not_loaded": {
+      "message": "That CatMat entry is not loaded."
+    },
+    "bad_hex": {
+      "message": "The payload is not valid hex."
+    }
+  },
+  "services": {
+    "send_frame": {
+      "name": "Send raw frame",
+      "description": "Advanced: send any payload to the mat on its command topic. For protocol testing; normal controls are the entities.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Mat",
+          "description": "The CatMat entry to send to."
+        },
+        "payload": {
+          "name": "Payload",
+          "description": "Hex bytes, e.g. 55AA070000CC (spaces allowed), or text when \"Send as text\" is on."
+        },
+        "as_text": {
+          "name": "Send as text",
+          "description": "Send the payload characters as-is instead of decoding hex."
+        },
+        "qos": {
+          "name": "QoS",
+          "description": "MQTT delivery level, 0 or 1."
+        }
+      }
     }
   }
 }

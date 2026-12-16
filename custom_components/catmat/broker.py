@@ -203,8 +203,12 @@ class _Session:
             with contextlib.suppress(Exception):
                 self.writer.close()
 
-    def publish(self, topic: str, payload: bytes) -> None:
-        """QoS 1 PUBLISH to the mat; not retransmitted, not awaited."""
+    def publish(self, topic: str, payload: bytes, qos: int = 1) -> None:
+        """PUBLISH to the mat (QoS 0, or QoS 1 not retransmitted and not awaited)."""
+        if qos == 0:
+            _LOGGER.debug("PUBLISH out qos=0 topic=%s len=%d", topic, len(payload))
+            self.write(build_packet(0x30, _utf8(topic) + payload))
+            return
         for _ in range(65535):
             self._next_id = self._next_id % 65535 + 1
             if self._next_id not in self.inflight:
@@ -213,6 +217,7 @@ class _Session:
             self.inflight.pop(next(iter(self.inflight)))
         packet_id = self._next_id
         self.inflight[packet_id] = (topic, payload)
+        _LOGGER.debug("PUBLISH out id=%d topic=%s len=%d", packet_id, topic, len(payload))
         self.write(build_packet(0x32, _utf8(topic) + struct.pack("!H", packet_id) + payload))
 
     # -- input --------------------------------------------------------------------------------
@@ -244,7 +249,9 @@ class _Session:
             if packet_type == PUBLISH:
                 self._handle_publish(flags, body)
             elif packet_type == PUBACK:
-                self.inflight.pop(_Reader(body).u16(), None)
+                packet_id = _Reader(body).u16()
+                _LOGGER.debug("PUBACK in id=%d (known=%s)", packet_id, packet_id in self.inflight)
+                self.inflight.pop(packet_id, None)
             elif packet_type == PUBREL:
                 packet_id = _Reader(body).u16()
                 self._qos2_pending.discard(packet_id)
@@ -301,7 +308,10 @@ class _Session:
         link.session = self
         link.connects += 1
         self.write(build_packet(CONNACK << 4, bytes((1 if session_present else 0, CONNACK_ACCEPTED))))
-        _LOGGER.debug("CatMat MQTT session opened from %s (keepalive %s s)", self.peer, self.keepalive)
+        _LOGGER.debug(
+            "CatMat MQTT session opened from %s (protocol %s/%s, clean=%s, keepalive %s s)",
+            self.peer, protocol, level, clean, self.keepalive,
+        )
         if previous is not None:
             _call(link.on_disconnected)
         _call(link.on_connected)
@@ -319,6 +329,7 @@ class _Session:
             raise _ProtocolError("invalid topic name")
         packet_id = reader.u16() if qos else 0
         payload = reader.rest()
+        _LOGGER.debug("PUBLISH in topic=%s qos=%d len=%d", topic, qos, len(payload))
         deliver = True
         if qos == 2:
             deliver = packet_id not in self._qos2_pending
@@ -343,6 +354,7 @@ class _Session:
         while reader.remaining:
             topic_filter = reader.string()
             requested = reader.u8()
+            _LOGGER.debug("SUBSCRIBE filter=%s qos=%d", topic_filter, requested)
             if requested > 2 or not _valid_filter(topic_filter) or link is None:
                 granted.append(0x80)
                 continue
@@ -453,12 +465,12 @@ class CatMatBroker:
             return None
         return link
 
-    def publish(self, link: DeviceLink, payload: bytes) -> bool:
+    def publish(self, link: DeviceLink, payload: bytes, qos: int = 1) -> bool:
         """Send `payload` to the mat on its command topic. False when it is not connected and subscribed."""
         session = link.session
         if session is None or not link.ready:
             return False
-        session.publish(link.command_topic, payload)
+        session.publish(link.command_topic, payload, qos)
         return not session.closed
 
     # -- connections --------------------------------------------------------------------------
