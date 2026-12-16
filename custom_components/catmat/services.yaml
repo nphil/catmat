@@ -1,0 +1,23 @@
+send_frame:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: catmat
+    payload:
+      required: true
+      example: "55AA070000CC"
+      selector:
+        text:
+    as_text:
+      default: false
+      selector:
+        boolean:
+    qos:
+      default: 1
+      selector:
+        number:
+          min: 0
+          max: 1
+          mode: box

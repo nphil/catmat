@@ -211,16 +211,20 @@ class CatMatDevice:
 
     # -- sending ------------------------------------------------------------------------------
 
-    async def _async_publish(self, frame: bytes) -> None:
+    async def _async_publish(self, frame: bytes, qos: int = 1) -> None:
         async with self._lock:
             wait = COMMAND_GAP - (monotonic() - self._last_send)
             if wait > 0:
                 await asyncio.sleep(wait)
             _LOGGER.debug("TX %s", frame.hex().upper())
-            if not self.connected or not self.broker.publish(self.link, frame):
+            if not self.connected or not self.broker.publish(self.link, frame, qos):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="not_connected")
             self._last_send = monotonic()
             self.frames_sent += 1
+
+    async def async_send_raw(self, payload: bytes, qos: int) -> None:
+        """Advanced: send any payload to the mat's command topic (no optimistic state, no checks)."""
+        await self._async_publish(payload, qos)
 
     async def async_query(self) -> None:
         """Ask the mat for a status frame (`55AA070000CC`)."""

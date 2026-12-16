@@ -21,7 +21,7 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.catmat import mat as mat_module
-from custom_components.catmat.const import DOMAIN
+from custom_components.catmat.const import DOMAIN, VERSION
 from custom_components.catmat.diagnostics import async_get_config_entry_diagnostics
 from custom_components.catmat.shared import async_get_broker
 
@@ -486,6 +486,6 @@ async def test_card_is_served_and_loaded_on_every_dashboard(hass, socket_enabled
     assert config.url_path == "/catmat_static"
     assert config.path.endswith("custom_components/catmat/www")
     assert config.cache_headers is False
-    assert hass.data[DATA_EXTRA_MODULE_URL] == {"/catmat_static/catmat-card.js?v=0.1.0"}
+    assert hass.data[DATA_EXTRA_MODULE_URL] == {f"/catmat_static/catmat-card.js?v={VERSION}"}
     await hass.config_entries.async_unload(entry.entry_id)
     await hass.config_entries.async_unload(second.entry_id)
