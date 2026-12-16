@@ -1,0 +1,12 @@
+apk/
+__pycache__/
+*.pyc
+.pytest_cache/
+node_modules/
+.venv/
+card/shots/
+card/dev/dist/
+card/.build/
+card/shots/
+card/dist/
+.impeccable/

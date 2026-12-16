@@ -1,0 +1,320 @@
+import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
+import { InViewController, showToast } from "lucent-ha";
+import { renderArt } from "./art.ts";
+import { refreshMat, sendCommand, withLocal, type Field, type Store, type Value } from "./commands.ts";
+import "./dial.ts";
+import * as icon from "./icons.ts";
+import {
+  MAX_C, MIN_C, STAGE_MAX_C, TIMER_MAX_H, TIMER_MIN_H, clampC, cToUnit, controllerUnit, discover, formatDuration, formatTemp, heatFraction,
+  matClimates, modeOf, readView, tempUnit, type Mode, type Roles, type View,
+} from "./model.ts";
+import { ECHO_MS, Optimistic } from "./optimistic.ts";
+import { cardStyles } from "./styles.ts";
+import type { CatmatConfig, HomeAssistant } from "./types.ts";
+
+const COMMIT_DELAY_MS = 400;
+/** Shorter than the commit delay, so a held button keeps pushing the send back and one call goes out after release. */
+const HOLD_DELAY_MS = 350;
+let instances = 0;
+
+const STATUS: Record<Mode, { glyph: string; text: string }> = {
+  off: { glyph: icon.power, text: "Off" },
+  heat: { glyph: icon.heatWave, text: "Heating" },
+  fast: { glyph: icon.flash, text: "Fast heat" },
+  sleep: { glyph: icon.moon, text: "Sleep mode" },
+  offline: { glyph: icon.wifiOff, text: "Offline" },
+};
+
+export class CatmatCard extends LitElement {
+  static properties = {
+    hass: { attribute: false },
+    _config: { state: true },
+    _sheet: { state: true },
+  };
+
+  declare hass: HomeAssistant;
+  declare _config: CatmatConfig | undefined;
+  declare _sheet: boolean;
+
+  private readonly _uid = `c${++instances}`;
+  private readonly _store: Store = new Optimistic();
+  private readonly _timers = new Map<Field, ReturnType<typeof setTimeout>>();
+  private _redraw?: ReturnType<typeof setTimeout>;
+  private _roles?: Roles;
+  private _rolesFor?: unknown;
+  private _deps: unknown[] = [];
+  private readonly _inView = new InViewController(this);
+
+  constructor() {
+    super();
+    this._sheet = false;
+  }
+
+  static getConfigElement(): HTMLElement {
+    return document.createElement("catmat-card-editor");
+  }
+
+  static getStubConfig(hass: HomeAssistant): CatmatConfig {
+    return { type: "custom:catmat-card", entity: matClimates(hass)[0] ?? "" };
+  }
+
+  setConfig(config: CatmatConfig): void {
+    if (!config || typeof config !== "object") throw new Error("Invalid configuration");
+    this._config = { ...config };
+  }
+
+  getCardSize(): number {
+    return 6;
+  }
+
+  getGridOptions() {
+    return { columns: 12, rows: "auto", min_columns: 6 };
+  }
+
+  disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this._stopHold();
+    for (const timer of this._timers.values()) clearTimeout(timer);
+    this._timers.clear();
+    clearTimeout(this._redraw);
+  }
+
+  /** Home Assistant sends a new `hass` on every state change in the house. Redraw only when something this mat uses changed. */
+  protected shouldUpdate(changed: PropertyValues<this>): boolean {
+    if (!changed.has("hass") || changed.size > 1) return true;
+    const hass = this.hass;
+    const roles = this._rolesNow();
+    const deps: unknown[] = [hass.entities, hass.config?.unit_system?.temperature, hass.themes?.darkMode];
+    if (roles) deps.push(hass.states[roles.climate], ...Object.values(roles.entities).map((id) => hass.states[id!]));
+    const same = deps.length === this._deps.length && deps.every((dep, i) => dep === this._deps[i]);
+    this._deps = deps;
+    return !same;
+  }
+
+  private _rolesNow(): Roles | undefined {
+    const entity = this._config?.entity;
+    if (!entity || !this.hass) return undefined;
+    if (this._rolesFor !== this.hass.entities || this._roles?.climate !== entity) {
+      this._roles = discover(this.hass, entity);
+      this._rolesFor = this.hass.entities;
+    }
+    return this._roles;
+  }
+
+  // ---- changing the mat ----
+
+  /** Shows the value now; sends it after `delay` ms of no further change (a dial drag becomes one call). */
+  private _set(field: Field, value: Value, delay = 0): void {
+    this._store.edit(field, value);
+    clearTimeout(this._timers.get(field));
+    if (delay === 0) this._commit(field, value);
+    else this._timers.set(field, setTimeout(() => this._commit(field, value), delay));
+    this.requestUpdate();
+  }
+
+  private _commit(field: Field, value: Value): void {
+    const roles = this._rolesNow();
+    if (!roles) return;
+    this._timers.delete(field);
+    this._store.send(field, value);
+    this.requestUpdate();
+    clearTimeout(this._redraw);
+    this._redraw = setTimeout(() => this.requestUpdate(), ECHO_MS + 40);
+    sendCommand(this.hass, roles, field, value).catch(() => {
+      this._store.drop(field);
+      this.requestUpdate();
+      showToast(this, { message: "Couldn't reach the mat", kind: "error", id: "catmat-send" });
+    });
+  }
+
+  private _press(): void {
+    const roles = this._rolesNow();
+    if (!roles) return;
+    refreshMat(this.hass, roles).catch(() => showToast(this, { message: "Couldn't reach the mat", kind: "error", id: "catmat-send" }));
+  }
+
+  private _holdDelay?: ReturnType<typeof setTimeout>;
+  private _holdRepeat?: ReturnType<typeof setInterval>;
+
+  /** Press and hold repeats: one step on press, then after 350 ms a step every 100 ms. A keyboard click steps once. */
+  private _startHold = (by: number) => (event: PointerEvent): void => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    this._stopHold();
+    this._nudgeTarget(by);
+    this._holdDelay = setTimeout(() => {
+      this._nudgeTarget(by);
+      this._holdRepeat = setInterval(() => this._nudgeTarget(by), 100);
+    }, HOLD_DELAY_MS);
+  };
+
+  private _stopHold = (): void => {
+    clearTimeout(this._holdDelay);
+    clearInterval(this._holdRepeat);
+  };
+
+  private _keyStep = (by: number) => (event: MouseEvent): void => {
+    if (event.detail === 0) this._nudgeTarget(by);
+  };
+
+  private _nudgeTarget(by: number): void {
+    const now = this._lastTarget;
+    if (now === null) return;
+    const next = clampC(now + by);
+    if (next === now) return this._stopHold();
+    this._lastTarget = next;
+    this._set("targetC", next, COMMIT_DELAY_MS);
+  }
+
+  private _lastTarget: number | null = null;
+
+  // ---- drawing ----
+
+  protected render(): TemplateResult {
+    const config = this._config;
+    const roles = this._rolesNow();
+    if (!config?.entity || !roles) return this._message(config?.entity ? "This isn't a CatMat mat. Pick the climate entity of your mat." : "Pick your mat in the card settings.");
+
+    const unit = tempUnit(this.hass);
+    const view = withLocal(readView(this.hass, roles), this._store);
+    this._lastTarget = view.targetC;
+    const mode = modeOf(view);
+    const waiting = this._store.waiting;
+    const dark = this.hass.themes?.darkMode === true;
+    const name = config.name?.trim() || this._deviceName(roles) || "Heated bed";
+    const can = view.online;
+    const controller = controllerUnit(view, unit);
+    const hours = view.remainingMin !== null ? Math.max(1, Math.ceil(view.remainingMin / 60)) : view.timerH;
+    const art = renderArt({
+      mode,
+      energy: this._energy(view, mode),
+      tempText: can && view.power && view.targetC !== null ? String(cToUnit(view.targetC, controller)) : "",
+      timeText: can && view.power ? (hours !== null ? String(hours) : "--") : "",
+      uid: this._uid,
+    });
+    const status = STATUS[mode];
+    const statusText = mode === "heat" && view.heating === false ? "Holding" : status.text;
+    const adjustable = can && view.power === true;
+    const caption = !can ? "Offline" : !view.power ? "Off" : view.measuredC !== null ? `Now ${formatTemp(view.measuredC, unit)}` : "";
+
+    return html`<ha-card>
+      <catmat-lu-root mode="card" data-scheme=${dark ? "dark" : "light"}>
+        <div class="card" data-mode=${mode} ?data-paused=${!this._inView.visible}>
+          <header class="head">
+            <div class="titles">
+              <h2 class="name">${name}</h2>
+              <p class="status" role="status"><svg class=${`glyph${mode === "off" || mode === "offline" ? "" : " live"}`} viewBox="0 0 24 24" aria-hidden="true"><path d=${status.glyph}></path></svg>
+                <span>${statusText}</span>${waiting ? html`<span class="sending" title="Sending to the mat"><span class="visually-hidden">Sending to the mat</span></span>` : nothing}</p>
+            </div>
+            <catmat-lu-button kind="quiet" icon-only icon=${icon.cog} label="Mat settings" @click=${() => (this._sheet = true)}></catmat-lu-button>
+          </header>
+
+          <div class="art" aria-hidden="true">${art}</div>
+
+          ${!can ? html`<div class="notice" role="status"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${icon.wifiOff}></path></svg>
+            <p><strong>Can't reach the mat.</strong> Check it's plugged in and on Wi-Fi.</p></div>` : nothing}
+
+          <catmat-dial class="dial" .value=${view.targetC} .measured=${view.measuredC} .unit=${unit} .power=${view.power === true}
+              .disabled=${!adjustable} .pending=${waiting} caption=${caption}
+              @catmat-dial-change=${(event: CustomEvent<{ value: number }>) => this._set("targetC", event.detail.value, COMMIT_DELAY_MS)}>
+            <div slot="controls" class="dial-controls">
+              <catmat-lu-button kind="secondary" icon-only icon=${icon.minus} label="Lower temperature" ?disabled=${!adjustable || (view.targetC ?? MIN_C) <= MIN_C}
+                @pointerdown=${this._startHold(-1)} @pointerup=${this._stopHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold} @click=${this._keyStep(-1)}></catmat-lu-button>
+              <catmat-lu-button class="power" kind=${view.power ? "primary" : "secondary"} icon-only icon=${icon.power} label=${view.power ? "Turn off" : "Turn on"} aria-pressed=${view.power ? "true" : "false"}
+                ?disabled=${!can} @click=${() => this._set("power", !view.power)}></catmat-lu-button>
+              <catmat-lu-button kind="secondary" icon-only icon=${icon.plus} label="Raise temperature" ?disabled=${!adjustable || (view.targetC ?? MAX_C) >= MAX_C}
+                @pointerdown=${this._startHold(1)} @pointerup=${this._stopHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold} @click=${this._keyStep(1)}></catmat-lu-button>
+            </div>
+          </catmat-dial>
+
+          ${view.has.fast_heat || view.has.sleep_mode ? html`<div class="modes">
+            ${view.has.fast_heat ? this._tile("Fast heat", icon.flash, view.fast, !can, (on) => this._set("fast", on)) : nothing}
+            ${view.has.sleep_mode ? this._tile("Sleep", icon.moon, view.sleep, !can, (on) => this._set("sleep", on)) : nothing}
+          </div>` : nothing}
+
+          ${view.has.timer && can && view.timerH !== null ? html`<div class="timer">
+            <catmat-lu-stepper label="Auto-off" unit="h" min=${TIMER_MIN_H} max=${TIMER_MAX_H} step="1" .value=${view.timerH ?? TIMER_MIN_H} decrease-label="Shorter" increase-label="Longer" @lu-change=${(event: CustomEvent<{ value: number }>) => this._set("timerH", event.detail.value, COMMIT_DELAY_MS)}></catmat-lu-stepper>
+            ${view.remainingMin !== null && view.power ? html`<p class="left"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${icon.timer}></path></svg>${formatDuration(view.remainingMin)} left</p>` : nothing}
+          </div>` : nothing}
+        </div>
+
+        <catmat-lu-sheet .open=${this._sheet} .history=${false} heading="Mat settings" @lu-close=${() => (this._sheet = false)}>
+          ${this._settings(view, unit)}
+        </catmat-lu-sheet>
+      </catmat-lu-root>
+    </ha-card>`;
+  }
+
+  private _message(text: string): TemplateResult {
+    return html`<ha-card><catmat-lu-root mode="card"><div class="card message"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${icon.heatWave}></path></svg><p>${text}</p></div></catmat-lu-root></ha-card>`;
+  }
+
+  private _deviceName(roles: Roles): string | undefined {
+    const friendly = this.hass.states[roles.climate]?.attributes.friendly_name;
+    return typeof friendly === "string" ? friendly : undefined;
+  }
+
+  /** 0 to 1: how hot the drawing glows. Off is cold; sleep is dimmer; fast heat is full. */
+  private _energy(view: View, mode: Mode): number {
+    if (mode === "off" || mode === "offline" || view.targetC === null) return 0;
+    const base = 0.3 + 0.7 * heatFraction(view.targetC);
+    return mode === "fast" ? 1 : mode === "sleep" ? base * 0.55 : base;
+  }
+
+  private _tile(label: string, glyph: string, on: boolean | null, disabled: boolean, toggle: (on: boolean) => void): TemplateResult {
+    return html`<button class="tile" type="button" aria-pressed=${on ? "true" : "false"} ?disabled=${disabled || on === null} @click=${() => toggle(!on)}>
+      <span class="tile-icon"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${glyph}></path></svg>
+        <svg class="badge" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="12"></circle><path d=${icon.check} transform="translate(4 4) scale(.67)"></path></svg></span>
+      <span class="tile-label">${label}</span>
+    </button>`;
+  }
+
+  private _settings(view: View, unit: ReturnType<typeof tempUnit>): TemplateResult {
+    const can = view.online;
+    const stageMin = cToUnit(MIN_C, unit);
+    const stageMax = cToUnit(STAGE_MAX_C, unit);
+    return html`<div class="settings" data-scheme=${this.hass.themes?.darkMode === true ? "dark" : "light"}>
+      ${!can ? html`<div class="notice" role="status"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${icon.wifiOff}></path></svg><p>Settings can be changed when the mat is back online.</p></div>` : html`
+      ${view.has.schedule ? html`<section class="group">
+        <div class="group-head"><h3>Schedule</h3>
+          <button class="switch" type="button" role="switch" aria-label="Schedule" aria-checked=${view.schedule ? "true" : "false"} ?disabled=${view.schedule === null}
+            @click=${() => this._set("schedule", !view.schedule)}><span class="knob"><svg viewBox="0 0 24 24" aria-hidden="true"><path d=${icon.check}></path></svg></span></button></div>
+        ${view.has.schedule_start ? html`<label class="field"><span>Start</span>
+          <input type="time" .value=${view.scheduleStart ?? ""} ?disabled=${view.schedule !== true}
+            @change=${(event: Event) => { const v = (event.target as HTMLInputElement).value; if (v) this._set("scheduleStart", v); }}></label>` : nothing}
+        ${view.has.schedule_duration ? html`<catmat-lu-stepper label="Runs for" unit="h" min=${TIMER_MIN_H} max=${TIMER_MAX_H} step="1" .value=${view.scheduleDuration ?? TIMER_MIN_H}
+          ?disabled=${view.schedule !== true} decrease-label="Shorter" increase-label="Longer"
+          @lu-change=${(event: CustomEvent<{ value: number }>) => this._set("scheduleDuration", event.detail.value, COMMIT_DELAY_MS)}></catmat-lu-stepper>` : nothing}
+        ${view.has.schedule_repeat ? html`<catmat-lu-segmented label="Repeat" .value=${view.scheduleRepeat ?? ""} ?disabled=${view.schedule !== true}
+          .options=${[{ value: "once", label: "Once" }, { value: "daily", label: "Every day" }]}
+          @lu-change=${(event: CustomEvent<{ value: string }>) => this._set("scheduleRepeat", event.detail.value)}></catmat-lu-segmented>` : nothing}
+      </section>` : nothing}
+
+      ${view.has.sleep_stage_1 ? html`<section class="group"><h3>Sleep temperatures</h3>
+        ${view.stages.map((stage, i) => view.has[`sleep_stage_${i + 1}` as "sleep_stage_1"] ? html`<catmat-lu-stepper label=${`Stage ${i + 1}`} unit=${unit} min=${stageMin} max=${stageMax} step="1"
+          .value=${stage === null ? stageMin : cToUnit(stage, unit)} ?disabled=${stage === null} decrease-label="Cooler" increase-label="Warmer"
+          @lu-change=${(event: CustomEvent<{ value: number }>) => this._stage(i, stage, event)}></catmat-lu-stepper>` : nothing)}
+      </section>` : nothing}
+
+      ${view.has.display_unit ? html`<section class="group"><h3>Mat display</h3>
+        <catmat-lu-segmented label="Temperature unit" .value=${view.displayUnit ?? ""}
+          .options=${[{ value: "celsius", label: "°C" }, { value: "fahrenheit", label: "°F" }]}
+          @lu-change=${(event: CustomEvent<{ value: string }>) => this._set("displayUnit", event.detail.value)}></catmat-lu-segmented></section>` : nothing}
+
+      ${view.has.refresh ? html`<catmat-lu-button kind="quiet" icon=${icon.refresh} label="Update now" @click=${() => this._press()}></catmat-lu-button>` : nothing}`}
+    </div>`;
+  }
+
+  /** A stage stepper shows whole degrees in the Home Assistant unit. One Fahrenheit step is 0.56 degrees Celsius, so two neighbouring Fahrenheit
+   * values can be the same Celsius value: follow the direction of the press instead, and show the Celsius value's own Fahrenheit. */
+  private _stage(index: number, stageC: number | null, event: CustomEvent<{ value: number }>): void {
+    if (stageC === null) return;
+    const unit = tempUnit(this.hass);
+    const shown = event.detail.value;
+    const direction = shown > cToUnit(stageC, unit) ? 1 : -1;
+    const next = Math.min(STAGE_MAX_C, Math.max(MIN_C, unit === "°C" ? shown : stageC + direction));
+    (event.target as HTMLElement & { value: number }).value = cToUnit(next, unit);
+    this._set(`stage${index}` as Field, next, COMMIT_DELAY_MS);
+  }
+
+  static styles = cardStyles;
+}

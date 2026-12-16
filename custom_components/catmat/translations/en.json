@@ -1,0 +1,123 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "title": "Add a heated cat mat",
+        "description": "Pick the mat. It must be powered on and in Bluetooth range of Home Assistant or a Bluetooth proxy.",
+        "data": {
+          "address": "Mat"
+        }
+      },
+      "confirm": {
+        "title": "Set up {name}",
+        "description": "Home Assistant will connect to {name} ({address}) over Bluetooth once, to give it your Wi-Fi details and the address of the local broker it should report to. After that, the mat only talks to Home Assistant over your network. Nothing goes through the vendor cloud.",
+        "data": {
+          "name": "Name"
+        }
+      },
+      "wifi": {
+        "title": "Wi-Fi for the mat",
+        "description": "The mat can only join a **2.4 GHz** Wi-Fi network. The password is sent to the mat once and is not stored in Home Assistant.",
+        "data": {
+          "ssid": "Wi-Fi name",
+          "password": "Wi-Fi password"
+        }
+      },
+      "broker": {
+        "title": "Where the mat should connect",
+        "description": "The mat connects to a small MQTT server inside Home Assistant. Use an address of this Home Assistant machine that the mat can reach on your network.",
+        "data": {
+          "host": "Home Assistant address",
+          "port": "Port"
+        },
+        "data_description": {
+          "host": "Defaults to this machine's LAN address.",
+          "port": "All mats share one port. Open it on any firewall between the mat and Home Assistant."
+        }
+      },
+      "provision_failed": {
+        "title": "Setting up the mat did not finish",
+        "description": "Last step that worked: {last_ok}. Step that failed: {failed}. Choose Submit to enter the Wi-Fi details again and retry."
+      }
+    },
+    "progress": {
+      "provision": "Setting up {name} over Bluetooth. This takes up to a minute while the mat joins Wi-Fi and connects to Home Assistant."
+    },
+    "error": {
+      "invalid_ssid": "The Wi-Fi name must be 1 to 32 bytes with no control characters.",
+      "invalid_password": "The Wi-Fi password must be 1 to 64 bytes with no control characters.",
+      "invalid_host": "Enter a host name or IP address without spaces.",
+      "port_in_use": "Home Assistant could not listen on that port. Another program may be using it.",
+      "port_mismatch": "All mats share one port, and Home Assistant is already listening on port {port}.",
+      "mat_not_found": "The mat was not found over Bluetooth. Check that it is powered on, in range and not connected to a phone, then try again.",
+      "ble_error": "The Bluetooth connection to the mat failed. Move a Bluetooth adapter or proxy closer and try again.",
+      "wifi_failed": "The mat could not join the Wi-Fi network. Check the name and password, and that the network is 2.4 GHz.",
+      "broker_unreachable": "The mat joined Wi-Fi but could not reach Home Assistant at that address and port. Check the address, the port and any firewall or VLAN rules.",
+      "timeout": "The mat did not answer in time.",
+      "mat_error": "The mat refused a setup command.",
+      "mac_mismatch": "This mat reported a different Wi-Fi address than the one that was set up.",
+      "unknown": "Something unexpected went wrong. Check the Home Assistant log."
+    },
+    "abort": {
+      "already_configured": "This mat is already set up.",
+      "already_in_progress": "Setup for this mat is already in progress.",
+      "no_devices_found": "No heated cat mat was found over Bluetooth.",
+      "reconfigure_successful": "The mat has been set up again with the new Wi-Fi and broker settings."
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connected": { "name": "Connected" }
+    },
+    "button": {
+      "refresh": { "name": "Refresh" }
+    },
+    "climate": {
+      "mat": { "name": "Mat" }
+    },
+    "number": {
+      "timer": { "name": "Timer" },
+      "schedule_duration": { "name": "Schedule duration" },
+      "sleep_stage_1": { "name": "Sleep stage 1" },
+      "sleep_stage_2": { "name": "Sleep stage 2" },
+      "sleep_stage_3": { "name": "Sleep stage 3" },
+      "sleep_stage_4": { "name": "Sleep stage 4" }
+    },
+    "select": {
+      "schedule_repeat": {
+        "name": "Schedule repeat",
+        "state": { "once": "Once", "daily": "Every day" }
+      },
+      "display_unit": {
+        "name": "Display unit",
+        "state": { "celsius": "Celsius", "fahrenheit": "Fahrenheit" }
+      }
+    },
+    "sensor": {
+      "timer_remaining": { "name": "Timer remaining" }
+    },
+    "switch": {
+      "fast_heat": { "name": "Fast heat" },
+      "sleep_mode": { "name": "Sleep mode" },
+      "schedule": { "name": "Schedule" }
+    },
+    "time": {
+      "schedule_start": { "name": "Schedule start" }
+    }
+  },
+  "exceptions": {
+    "not_connected": {
+      "message": "The mat is not connected to Home Assistant."
+    },
+    "status_unknown": {
+      "message": "The mat has not reported its settings yet. Try again in a moment."
+    },
+    "port_mismatch": {
+      "message": "Another mat already uses port {port}. All mats share one listening port."
+    },
+    "port_in_use": {
+      "message": "Cannot listen on port {port}: {error}"
+    }
+  }
+}
