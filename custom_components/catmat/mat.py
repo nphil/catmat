@@ -133,6 +133,7 @@ class CatMatDevice:
 
     @callback
     def _on_message(self, topic: str, payload: bytes) -> None:
+        _LOGGER.debug("RX %s", payload.hex().upper())
         status = protocol.parse_status(payload)
         if status is None:
             _LOGGER.debug("Ignoring a %d-byte message from the mat that is not a status frame", len(payload))
@@ -215,6 +216,7 @@ class CatMatDevice:
             wait = COMMAND_GAP - (monotonic() - self._last_send)
             if wait > 0:
                 await asyncio.sleep(wait)
+            _LOGGER.debug("TX %s", frame.hex().upper())
             if not self.connected or not self.broker.publish(self.link, frame):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="not_connected")
             self._last_send = monotonic()

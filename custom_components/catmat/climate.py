@@ -37,7 +37,7 @@ class CatMatClimate(CatMatEntity, ClimateEntity):
     _attr_supported_features = (
         ClimateEntityFeature.TARGET_TEMPERATURE | ClimateEntityFeature.TURN_ON | ClimateEntityFeature.TURN_OFF
     )
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
+    _attr_native_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_min_temp = MIN_TEMP_C
     _attr_max_temp = MAX_TEMP_C
     _attr_target_temperature_step = 1
@@ -60,11 +60,11 @@ class CatMatClimate(CatMatEntity, ClimateEntity):
         return HVACAction.HEATING if status.running else HVACAction.OFF
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         return None if (status := self.status) is None else status.measured_c
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         return None if (status := self.status) is None else status.target_c
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
