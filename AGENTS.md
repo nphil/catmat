@@ -8,9 +8,10 @@ Repo: GitHub `nphil/catmat` only (owner: no forge repo/builds for this project).
 1. `docs/architecture.md`: setup and runtime design, safety rules, the list of unverified protocol assumptions.
 2. `docs/wifi-cloud.md` (§1.2 AT provisioning, §2.4 commands, §2.5 status frame, §2.7 value semantics) and
    `docs/ble-protocol.md`: protocol facts with decompile evidence (function + address).
-3. `docs/contract.md`: entity translation keys the card depends on. Change both sides together.
-4. `card/DESIGN.md`: the card's design (Lucent v2 via `lucent-ha` v0.1.1, prefix `catmat`).
-5. `docs/handoff.md`: what is live in the owner's house right now, and the next step.
+3. `docs/hardware.md`: chips (one ESP32-C2 for Wi-Fi+BLE, separate heater MCU on 9600-baud UART), AT surface, security notes.
+4. `docs/contract.md`: entity translation keys the card depends on. Change both sides together.
+5. `card/DESIGN.md`: the card's design (Lucent v2 via `lucent-ha` v0.1.1, prefix `catmat`).
+6. `docs/handoff.md`: what is live in the owner's house right now, and the next step.
 
 ## Layout
 | Path | What |

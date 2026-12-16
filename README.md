@@ -55,6 +55,7 @@ entity: climate.heated_bed
 - [docs/architecture.md](docs/architecture.md): how setup and runtime work, safety rules, assumptions
 - [docs/wifi-cloud.md](docs/wifi-cloud.md): the mat's Wi-Fi/MQTT protocol (commands, status frame, value meanings)
 - [docs/ble-protocol.md](docs/ble-protocol.md): the Bluetooth setup protocol
+- [docs/hardware.md](docs/hardware.md): what is inside (chips, firmware versions, security notes)
 - [docs/contract.md](docs/contract.md): entities the card relies on
 - [card/DESIGN.md](card/DESIGN.md): the card's design
 
