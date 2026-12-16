@@ -7,7 +7,7 @@ released in `finally`. The Wi-Fi password and the MQTT password are never logged
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 import logging
 
@@ -108,6 +108,22 @@ class _Dialog:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 raise TimeoutError
+            self._event.clear()
+            try:
+                await asyncio.wait_for(self._event.wait(), min(remaining, POLL_TICK))
+            except TimeoutError:
+                pass
+
+    async def wait_until(self, done: Callable[[str], bool], timeout: float) -> str:
+        """Wait until `done(buffer)` is True or `timeout` elapses; always returns the accumulated text."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            if done(self._buffer):
+                return self._buffer
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return self._buffer
             self._event.clear()
             try:
                 await asyncio.wait_for(self._event.wait(), min(remaining, POLL_TICK))
@@ -241,18 +257,37 @@ async def async_provision(
         await _release(client)
 
 
-async def async_at_dialogue(hass: HomeAssistant, address: str, lines: list[str], wait: float) -> list[dict[str, str]]:
-    """Advanced: send AT lines to the mat over Bluetooth and return what it answered to each (no checks)."""
+async def async_at_dialogue(
+    hass: HomeAssistant,
+    address: str,
+    lines: list[str],
+    wait: float,
+    *,
+    matchers: Sequence[Callable[[str], bool] | None] | None = None,
+) -> list[dict[str, str]]:
+    """Send AT lines to the mat over Bluetooth and return what it answered to each.
+
+    When `matchers` is given, each non-None predicate returns early for its line once satisfied
+    (capped at `wait` seconds). Without a matcher, the full `wait` window is collected.
+    """
     client = await async_connect_client(hass, address)
     dialog = _Dialog()
     transcript: list[dict[str, str]] = []
     try:
-        await client.start_notify(CHAR_UUID, lambda _char, data: dialog.feed(data))
-        for line in lines:
+        try:
+            await client.start_notify(CHAR_UUID, lambda _char, data: dialog.feed(data))
+        except (BleakError, KeyError, TimeoutError) as err:
+            raise ProvisioningError("ble_error", STAGE_CONNECT) from err
+        for index, line in enumerate(lines):
             dialog.reset()
             await _write_line(client, line.encode() + b"\r\n", STAGE_CONNECT)
-            await asyncio.sleep(wait)
-            transcript.append({"sent": line, "reply": dialog._buffer})  # noqa: SLF001 - same module
+            matcher = matchers[index] if matchers is not None and index < len(matchers) else None
+            if matcher is not None:
+                reply = await dialog.wait_until(matcher, wait)
+            else:
+                await asyncio.sleep(wait)
+                reply = dialog._buffer  # noqa: SLF001 - same module
+            transcript.append({"sent": line, "reply": reply})
         return transcript
     finally:
         await _release(client)

@@ -49,6 +49,10 @@ export class CatmatDial extends LitElement {
   declare caption: string;
   declare _dragging: boolean;
 
+  private _dragStart: number | null = null;
+  private _dragValue: number | null = null;
+  private _keyValue: number | null = null;
+
   constructor() {
     super();
     this.value = null;
@@ -83,31 +87,59 @@ export class CatmatDial extends LitElement {
     return Math.round(MIN_C + fraction * (MAX_C - MIN_C));
   }
 
-  private _choose(c: number | null): void {
-    if (c === null || c === this.value) return;
-    this.dispatchEvent(new CustomEvent("catmat-dial-change", { detail: { value: c }, bubbles: true, composed: true }));
+  private _choose(c: number | null, commit = false): void {
+    if (c === null) return;
+    if (c !== this.value) {
+      this.dispatchEvent(new CustomEvent("catmat-dial-change", { detail: { value: c }, bubbles: true, composed: true }));
+    }
+    if (commit) this._emitCommit(c);
+  }
+
+  private _emitCommit(c: number): void {
+    this.dispatchEvent(new CustomEvent("catmat-dial-commit", { detail: { value: c }, bubbles: true, composed: true }));
   }
 
   private _down = (event: PointerEvent): void => {
     if (this.disabled || event.button !== 0) return;
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     this._dragging = true;
+    this._dragStart = this.value;
+    this._dragValue = this.value;
     event.preventDefault();
   };
 
   private _move = (event: PointerEvent): void => {
-    if (this._dragging) this._choose(this._degreeAt(event));
+    if (!this._dragging) return;
+    if (this.disabled) return this._cancel(event);
+    const c = this._degreeAt(event);
+    if (c !== null) this._dragValue = c;
+    this._choose(c);
   };
 
   private _up = (event: PointerEvent): void => {
     if (!this._dragging) return;
+    if (this.disabled) return this._cancel(event);
     this._dragging = false;
     (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+    if (this._dragValue !== null && this._dragValue !== this._dragStart) {
+      this._emitCommit(this._dragValue);
+    }
+    this._dragStart = null;
+    this._dragValue = null;
+  };
+
+  private _cancel = (event: PointerEvent): void => {
+    if (!this._dragging) return;
+    this._dragging = false;
+    (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+    this._dragStart = null;
+    this._dragValue = null;
   };
 
   private _tap = (event: MouseEvent): void => {
     if (this.disabled) return;
-    this._choose(this._degreeAt(event as PointerEvent));
+    const c = this._degreeAt(event as PointerEvent);
+    if (c !== null && c !== this.value) this._choose(c, true);
   };
 
   private _key = (event: KeyboardEvent): void => {
@@ -120,7 +152,18 @@ export class CatmatDial extends LitElement {
     else if (event.key === "End") next = MAX_C;
     if (next === null) return;
     event.preventDefault();
+    this._keyValue = next;
     this._choose(next);
+  };
+
+  private _keyUp = (event: KeyboardEvent): void => {
+    if (this._keyValue === null) return;
+    if (event.key === "ArrowUp" || event.key === "ArrowRight" || event.key === "ArrowDown" || event.key === "ArrowLeft"
+      || event.key === "PageUp" || event.key === "PageDown" || event.key === "Home" || event.key === "End") {
+      const committed = this._keyValue;
+      this._keyValue = null;
+      this._emitCommit(committed);
+    }
   };
 
   protected willUpdate(_changed: PropertyValues<this>): void {
@@ -152,7 +195,7 @@ export class CatmatDial extends LitElement {
     const number = known ? String(cToUnit(value, this.unit)) : "–";
     const unitLabel = this.unit === "°F" ? "Fahrenheit" : "Celsius";
 
-    return html`<div class=${`dial${this.power && known ? " on" : ""}${this.disabled ? " disabled" : ""}`}>
+    return html`<div class=${`dial${this.power && known ? " on" : ""}${this.disabled ? " disabled" : ""}${this._dragging ? " dragging" : ""}`}>
       <div class="gauge">
         <svg viewBox=${`0 0 ${W} ${H}`} role="presentation" focusable="false">
           <path class="track" d=${arc(0, 1)}></path>
@@ -172,7 +215,7 @@ export class CatmatDial extends LitElement {
             aria-valuemin=${MIN_C} aria-valuemax=${MAX_C} aria-valuenow=${value} aria-valuetext=${`${number} degrees ${unitLabel}`}
             aria-disabled=${this.disabled ? "true" : "false"}
             style=${`left:${(tx / W) * 100}%;top:${(ty / H) * 100}%`}
-            @pointerdown=${this._down} @pointermove=${this._move} @pointerup=${this._up} @pointercancel=${this._up} @keydown=${this._key}></div>` : null}
+            @pointerdown=${this._down} @pointermove=${this._move} @pointerup=${this._up} @pointercancel=${this._cancel} @keydown=${this._key} @keyup=${this._keyUp}></div>` : null}
         <div class="hero" aria-hidden=${known ? "true" : "false"}>
           <div class="number"><span class="digits">${number}</span>${known ? html`<span class="unit">${this.unit}</span>` : null}</div>
           ${this.caption ? html`<div class="caption">${this.caption}</div>` : null}
@@ -189,20 +232,21 @@ export class CatmatDial extends LitElement {
     svg { display: block; width: 100%; height: 100%; overflow: visible; }
     .track, .fill, .tick, .marker, .hit { fill: none; stroke-linecap: round; }
     .track { stroke: var(--lu-track-off); stroke-width: 10; }
-    .fill { stroke: var(--catmat-arc); stroke-width: 10; }
+    .fill { stroke: var(--catmat-arc); stroke-width: 10; transition: stroke var(--lu-motion-label, 120ms) var(--lu-ease), stroke-opacity var(--lu-motion-label, 120ms) var(--lu-ease); }
     .fill.soft { stroke: var(--catmat-arc); stroke-opacity: .34; }
     .fill.idle { stroke: color-mix(in srgb, var(--lu-ink) 38%, transparent); }
-    .tick { stroke: color-mix(in srgb, var(--lu-ink) 28%, transparent); stroke-width: 1.6; }
+    .tick { stroke: color-mix(in srgb, var(--lu-ink) 28%, transparent); stroke-width: 1.6; transition: stroke var(--lu-motion-label, 120ms) var(--lu-ease); }
     .tick.lit { stroke: var(--catmat-arc); }
     .marker { stroke: var(--lu-ink); stroke-width: 3; }
-    .hit { stroke: transparent; stroke-width: 34; cursor: pointer; pointer-events: stroke; }
+    .hit { stroke: transparent; stroke-width: 34; cursor: pointer; pointer-events: stroke; touch-action: none; }
     .disabled .hit { cursor: default; pointer-events: none; }
-    .thumb { fill: var(--lu-card, var(--card-background-color)); stroke: var(--lu-ink-2); stroke-width: 3; }
+    .thumb { fill: var(--lu-card, var(--card-background-color)); stroke: var(--lu-ink-2); stroke-width: 3; transition: stroke var(--lu-motion-label, 120ms) var(--lu-ease); }
     .on .thumb { stroke: var(--catmat-arc); }
-    .thumb-dot { fill: var(--lu-ink-2); }
+    .thumb-dot { fill: var(--lu-ink-2); transition: fill var(--lu-motion-label, 120ms) var(--lu-ease); }
     .on .thumb-dot { fill: var(--catmat-arc); }
+    .dragging .fill, .dragging .tick, .dragging .thumb, .dragging .thumb-dot { transition: none; }
     .pending { fill: none; stroke: var(--catmat-arc); stroke-width: 2; stroke-dasharray: 3 5; opacity: .75; transform-box: fill-box; transform-origin: center; animation: spin 2.4s linear infinite; }
-    .grip { position: absolute; width: var(--lu-target, 48px); height: var(--lu-target, 48px); margin: calc(var(--lu-target, 48px) / -2) 0 0 calc(var(--lu-target, 48px) / -2); border-radius: 50%; touch-action: none; cursor: grab; outline: none; }
+    .grip { --grip: max(var(--lu-target, 48px), 52px); position: absolute; width: var(--grip); height: var(--grip); margin: calc(var(--grip) / -2) 0 0 calc(var(--grip) / -2); border-radius: 50%; touch-action: none; cursor: grab; outline: none; }
     .grip:active { cursor: grabbing; }
     .grip:focus-visible { box-shadow: var(--lu-focus-ring, 0 0 0 2px var(--lu-ink)); background: var(--lu-focus-wash, transparent); }
     .grip[aria-disabled="true"] { cursor: default; }
@@ -211,10 +255,10 @@ export class CatmatDial extends LitElement {
     .digits { font-size: clamp(40px, 21cqi, 64px); font-weight: 500; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
     .unit { font-size: clamp(15px, 7cqi, 22px); font-weight: 500; margin: .32em 0 0 .12em; color: var(--lu-ink-2); }
     .dial:not(.on) .digits { color: var(--lu-ink-2); }
-    .disabled .digits { color: var(--lu-ink-3); }
+    .disabled:not(.on) .digits { color: var(--lu-ink-3); }
     .caption { margin-top: 6px; font-size: var(--lu-type-label, 14px); line-height: 1.3; color: var(--lu-ink-2); font-variant-numeric: tabular-nums; }
     .controls { position: relative; margin-top: -26px; }
     @keyframes spin { to { transform: rotate(360deg); } }
-    @media (prefers-reduced-motion: reduce) { .pending { animation: none; } }
+    @media (prefers-reduced-motion: reduce) { .pending { animation: none; } .fill, .tick, .thumb, .thumb-dot { transition: none; } }
   `;
 }

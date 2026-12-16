@@ -2,7 +2,7 @@
  * real integration would: the state changes after `echoMs` (the mat's own echo), or the call fails when `fail` is set. */
 import type { HomeAssistant, HassState } from "../src/types.ts";
 
-export type Scenario = "off" | "heat" | "fast" | "sleep" | "offline" | "cold";
+export type Scenario = "off" | "heat" | "fast" | "sleep" | "offline" | "cold" | "arming" | "cooling";
 
 const D = "mat_device";
 const ids = {
@@ -21,6 +21,7 @@ const ids = {
   schedule_repeat: "select.heated_bed_schedule_repeat",
   display_unit: "select.heated_bed_display_unit",
   connected: "binary_sensor.heated_bed_connected",
+  controls_ready: "binary_sensor.heated_bed_controls_ready",
   refresh: "button.heated_bed_refresh",
 } as const;
 
@@ -36,7 +37,7 @@ export interface Mock {
 
 export function makeMock(scenario: Scenario, dark: boolean, unit: "°F" | "°C" = "°F"): Mock {
   const online = scenario !== "offline";
-  const power = scenario === "heat" || scenario === "fast" || scenario === "sleep" || scenario === "cold";
+  const power = scenario === "heat" || scenario === "fast" || scenario === "sleep" || scenario === "cold" || scenario === "arming" || scenario === "cooling";
   const toUnit = (c: number) => (unit === "°F" ? c2f(c) : c);
   const mk = (entity_id: string, state: string, attributes: Record<string, unknown> = {}): HassState => ({ entity_id, state: online ? state : "unavailable", attributes });
   const states: Record<string, HassState> = {
@@ -45,9 +46,9 @@ export function makeMock(scenario: Scenario, dark: boolean, unit: "°F" | "°C" 
       state: online ? (power ? "heat" : "off") : "unavailable",
       attributes: {
         friendly_name: "Heated bed", hvac_modes: ["off", "heat"], min_temp: toUnit(27), max_temp: toUnit(55), target_temp_step: 1,
-        temperature: online ? toUnit(scenario === "sleep" ? 33 : scenario === "fast" ? 48 : 40) : null,
-        current_temperature: online ? toUnit(scenario === "cold" ? 21 : scenario === "heat" ? 37 : scenario === "fast" ? 41 : scenario === "sleep" ? 32 : 24) : null,
-        hvac_action: power ? (scenario === "cold" || scenario === "fast" || scenario === "heat" ? "heating" : "off") : "off",
+        temperature: online ? toUnit(scenario === "sleep" ? 33 : scenario === "fast" ? 48 : scenario === "cooling" ? 35 : 40) : null,
+        current_temperature: online ? toUnit(scenario === "cold" ? 21 : scenario === "heat" || scenario === "arming" ? 37 : scenario === "fast" ? 41 : scenario === "sleep" ? 32 : scenario === "cooling" ? 42 : 24) : null,
+        hvac_action: power ? (scenario === "cold" || scenario === "fast" || scenario === "heat" || scenario === "arming" ? "heating" : "off") : "off",
       },
     },
     [ids.fast_heat]: mk(ids.fast_heat, scenario === "fast" ? "on" : "off"),
@@ -64,6 +65,7 @@ export function makeMock(scenario: Scenario, dark: boolean, unit: "°F" | "°C" 
     [ids.schedule_repeat]: mk(ids.schedule_repeat, "daily"),
     [ids.display_unit]: mk(ids.display_unit, "fahrenheit"),
     [ids.connected]: { entity_id: ids.connected, state: online ? "on" : "off", attributes: {} },
+    [ids.controls_ready]: mk(ids.controls_ready, scenario === "arming" ? "off" : "on"),
     [ids.refresh]: mk(ids.refresh, "unknown"),
   };
   const keys: Record<string, string> = { climate: "mat", ...Object.fromEntries(Object.keys(ids).filter((k) => k !== "climate").map((k) => [k, k])) };

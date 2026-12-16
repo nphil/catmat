@@ -4,7 +4,8 @@ import type { HomeAssistant } from "./types.ts";
 
 export const ROLES = [
   "fast_heat", "sleep_mode", "timer", "timer_remaining", "schedule", "schedule_start", "schedule_duration",
-  "schedule_repeat", "sleep_stage_1", "sleep_stage_2", "sleep_stage_3", "sleep_stage_4", "display_unit", "connected", "refresh",
+  "schedule_repeat", "sleep_stage_1", "sleep_stage_2", "sleep_stage_3", "sleep_stage_4", "display_unit",
+  "connected", "controls_ready", "refresh",
 ] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -89,6 +90,8 @@ export type Repeat = "once" | "daily";
 
 export interface View {
   online: boolean;
+  /** True when commands can reach the heater, false while arming after reconnect, null when the entity is absent or unknown. */
+  controlsReady: boolean | null;
   power: boolean | null;
   /** The mat's heating element is drawing power right now (`hvac_action`). */
   heating: boolean | null;
@@ -130,7 +133,7 @@ export function readView(hass: HomeAssistant, roles: Roles): View {
   const connected = roles.entities.connected ? states[roles.entities.connected] : undefined;
   const online = !!climate && climate.state !== "unavailable" && !(connected && connected.state !== "on");
   const empty: View = {
-    online: false, power: null, heating: null, targetC: null, measuredC: null, fast: null, sleep: null, timerH: null, remainingMin: null,
+    online: false, controlsReady: null, power: null, heating: null, targetC: null, measuredC: null, fast: null, sleep: null, timerH: null, remainingMin: null,
     schedule: null, scheduleStart: null, scheduleDuration: null, scheduleRepeat: null, stages: [null, null, null, null], displayUnit: null, has,
   };
   if (!online || !climate) return empty;
@@ -157,6 +160,7 @@ export function readView(hass: HomeAssistant, roles: Roles): View {
   const remaining = num(stateOf("timer_remaining")?.state);
   return {
     online: true,
+    controlsReady: on("controls_ready"),
     power: climate.state === "heat" ? true : climate.state === "off" ? false : null,
     heating: attrs.hvac_action === "heating" ? true : attrs.hvac_action === "off" || attrs.hvac_action === "idle" ? false : null,
     targetC: target === null ? null : clampC(unitToC(target, unit)),
@@ -176,6 +180,7 @@ export function readView(hass: HomeAssistant, roles: Roles): View {
 }
 
 export type Mode = "off" | "heat" | "fast" | "sleep" | "offline";
+export type StatusKind = "off" | "offline" | "heating" | "holding" | "cooling" | "fast" | "sleep";
 
 export function modeOf(view: View): Mode {
   if (!view.online) return "offline";
@@ -183,6 +188,15 @@ export function modeOf(view: View): Mode {
   if (view.fast) return "fast";
   if (view.sleep) return "sleep";
   return "heat";
+}
+
+/** Human-facing status derived honestly from mode, heating element state, and measured vs. target temperature. */
+export function statusOf(view: View): StatusKind {
+  const mode = modeOf(view);
+  if (mode === "heat" && view.heating === false) {
+    return view.measuredC !== null && view.targetC !== null && view.measuredC > view.targetC ? "cooling" : "holding";
+  }
+  return mode === "heat" ? "heating" : mode;
 }
 
 /** The temperature unit the mat's own controller shows (falls back to the Home Assistant unit). */

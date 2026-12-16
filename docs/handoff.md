@@ -1,30 +1,22 @@
 # Handoff: live state and next step
 
-Updated 2026-12-15 23:55 EST.
+Updated 2026-12-16 01:05 EST.
 
 ## Live in the owner's house
 - Mat: entry "Dining Room Heated Cat Mat" (`climate.dining_room_heated_cat_mat`), Wi-Fi `HomeNet`, IP
-  192.168.1.20, Wi-Fi MAC `00:00:5e:00:53:14`, reporting to CatMat on HA `192.168.1.10:18884`. Set up with 0.1.0;
-  migrated to vendor-shaped topics in 0.2.0; 0.2.1 arms the command path over Bluetooth after every reconnect (see
-  architecture.md, "Arming the command path"). The mat is subscribed to both `catmat/...` and `device/...` topics.
-- Installed on disk: CatMat **v0.2.2** (auto-arming over Bluetooth). **Running: v0.2.0** until the next HA restart,
-  which rides along with the Zigbee (z2m_ha) chat's planned restart (HA restart rule agreed between the CatMat, Zigbee
-  and Aqara FP400 chats: announce with send_to_chat, wait 3 minutes, batch). Until then the command path was armed by
-  hand with `catmat.send_at` (`AT+MQTTUNSUB` + `AT+MQTTSUB` of the device/... topic); a mat reconnect before the
-  restart needs that again.
-- After that restart, check `binary_sensor.dining_room_heated_cat_mat_controls_ready` turns on by itself.
-- Left heating at 104 °F (40 °C), display °F; verified from the card itself (− then + on the dial, mat-confirmed).
+  192.168.1.20, Wi-Fi MAC `00:00:5e:00:53:14`, reporting to CatMat on HA `192.168.1.10:18884`.
+- Release **v0.3.0** (`nphil/catmat`):
+  - **Integration:** `TCP_NODELAY` on broker sockets; fast early-return BLE arming (`~1–2 s` instead of `10 s`); `1.5 s` settle delay + progressive retry schedule `(5, 10, 20, 30, 60)` s with immediate Retry wake-up; tracked arming task cancelled cleanly on disconnect/stop; `0.5 s` post-command query & `0.15 s` command gap; `0.8 s` stale-status grace eliminating in-flight UI flicker; silent un-arm self-heal after 2 unconfirmed status frames (never re-sends heat/user commands); honest `hvac_action` (`heating` / `idle` / `off`); `< 1 h` timer clamped to `1`.
+  - **Card (`catmat-card.js`, 43.9 KiB gzip):** Lucent + Impeccable polish — wide top-spanning header with status pill (Heating / Holding / Cooling / Fast heat / Sleep / Off / Offline), vibrant burnt-ember light-theme accent, paired Auto-off row with countdown, `controls_ready` "Enabling controls…" banner with 1-tap Retry, instant dial drag-release commit, touch ergonomics (`touch-action: none` on dial, `manipulation` on taps, `52 px` dial grip, `≥ 48 px` targets), verified across 360–1000 px + 200% text in all 4 themes.
 - Router: UniFi policy "Block Cat Heated Bed Internet" (`<policy id>`) blocks the mat's MAC
-  `00:00:5e:00:53:14` (plus :15/:16) from the internet, logging on. Flow log showed zero internet attempts.
-- Dashboard: Cat Care (`/cat-feeder`) has a "Heated bed" tab (`heated-bed`): the CatMat card plus 24 h history graphs.
-- `custom_components.catmat` logger is back at warning.
-- Private, git-ignored: `apk/` (Syncker APK, Blutter/jadx output, 193 MB) for further reverse engineering.
-
-## Verified live
-Setup over Bluetooth; status every 6 s; temperature (any integer 27–55 °C), off/on (controller confirmed), display
-unit, clock sync — once the command path is armed; power cut → reconnect in ~15 s. Card renders live in the owner's theme at desktop and phone width, no overflow.
+  `00:00:5e:00:53:14` (plus :15/:16) from the internet, logging on.
+- Hardware / firmware finding (2026-12-16): read-only AT/BLE/TCP probes confirmed the vendor ESP32-C2 build `1.0.2`
+  compiles out OTA (`AT+CIUPDATE`, `AT+CIPFWVER`, `AT+USEROTA`), flash/FS/register commands, HTTP/TCP sockets, and has
+  zero open TCP ports. No wireless dump/ESPHome path exists without opening the inline controller (2 screws, 4 wires).
+- Dashboard: Cat Care (`/cat-feeder`) has the "Heated bed" tab (`heated-bed`): `custom:catmat-card` plus 24 h history graphs.
+- HA restart coordination rule (agreed across CatMat, Zigbee Sensor Latency Diagnostics, and Aqara FP400 Dashboard chats):
+  announce any HA restart via `send_to_chat`, wait 3 minutes, and batch pending changes.
 
 ## Next steps
-1. Confirm in the field that arming succeeds after HA restarts and power cuts (`binary_sensor..._controls_ready` on,
-   no `commands_not_armed` Repair issue).
-2. Optional: schedule, sleep-stage, fast-heat and sleep-mode frames have not been exercised live yet.
+1. After HA restarts and loads **v0.3.0**, verify `binary_sensor.dining_room_heated_cat_mat_controls_ready` turns `on` by itself and test the polished card live on desktop and mobile widths.
+2. Optional: if the owner decides to open the inline controller later, take board photos to identify the heater MCU and wire UART0 + GPIO9 for a read-only ESP32-C2 flash dump and ESPHome port.

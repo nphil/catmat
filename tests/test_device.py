@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+import logging
 import socket
 import time as pytime
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -21,6 +23,7 @@ from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.catmat import mat as mat_module
+from custom_components.catmat import provisioning
 from custom_components.catmat.const import DOMAIN, VERSION
 from custom_components.catmat.diagnostics import async_get_config_entry_diagnostics
 from custom_components.catmat.shared import async_get_broker
@@ -181,17 +184,84 @@ async def test_each_connect_arms_the_command_path_over_bluetooth(hass, entry, ma
 
 
 async def test_arming_failure_raises_a_repair_issue_and_refresh_retries(hass, entry, mat, arming, monkeypatch) -> None:
-    monkeypatch.setattr(mat_module, "ARM_RETRY", 0)
+    monkeypatch.setattr(mat_module, "ARM_RETRY_DELAYS", (0, 0, 0, 0, 0))
     arming.fail = True
     await bring_online(hass, entry, mat)
     issue_id = f"commands_not_armed_{entry.entry_id}"
     await until(lambda: ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None)
-    assert len(arming.calls) == mat_module.ARM_ATTEMPTS
+    assert len(arming.calls) == len(mat_module.ARM_RETRY_DELAYS) + 1
     assert not entry.runtime_data.commands_ready
     arming.fail = False
     await _call(hass, "button", "press", entity_id="button.mat_refresh")
     await until(lambda: entry.runtime_data.commands_ready)
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_ble_arming_returns_immediately_on_expected_replies(hass, entry, mat, fake_ble, monkeypatch) -> None:
+    """BLE arming uses early-return matchers instead of sleeping the full ARM_WAIT per line."""
+
+    class FastArmBle:
+        def __init__(self) -> None:
+            self.lines: list[str] = []
+            self.disconnected = False
+            self.notify_stopped = False
+            self._cb = None
+            self.services = SimpleNamespace(
+                get_characteristic=lambda _uuid: SimpleNamespace(max_write_without_response_size=244)
+            )
+
+        async def start_notify(self, _uuid, callback) -> None:
+            self._cb = callback
+
+        async def stop_notify(self, _uuid) -> None:
+            self.notify_stopped = True
+
+        async def disconnect(self) -> None:
+            self.disconnected = True
+
+        async def write_gatt_char(self, _uuid, data: bytes, response: bool = True) -> None:
+            line = bytes(data).decode().strip()
+            self.lines.append(line)
+            if line.startswith("AT+MQTTUNSUB="):
+                self._cb(None, b"OK\r\n")
+            elif line.startswith("AT+MQTTSUB="):
+                self._cb(None, b'+MQTTSUB:OK,"t",1\r\n')
+
+    ble = FastArmBle()
+    fake_ble(lambda: ble)
+    monkeypatch.setattr(mat_module, "async_at_dialogue", provisioning.async_at_dialogue)
+    monkeypatch.setattr(mat_module, "ARM_WAIT", 5.0)
+
+    start = pytime.monotonic()
+    await bring_online(hass, entry, mat)
+    await until(lambda: entry.runtime_data.commands_ready)
+    elapsed = pytime.monotonic() - start
+
+    assert elapsed < 1.0, f"arming waited {elapsed:.2f}s instead of returning early"
+    assert len(ble.lines) == 2
+    assert ble.lines[0].startswith("AT+MQTTUNSUB=0,")
+    assert ble.lines[1].startswith("AT+MQTTSUB=0,")
+    assert ble.disconnected and ble.notify_stopped
+
+
+async def test_arming_task_is_cancelled_on_disconnect(hass, entry, mat, monkeypatch) -> None:
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_dialogue(*_args, **_kwargs):
+        started.set()
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(mat_module, "async_at_dialogue", slow_dialogue)
+    await bring_online(hass, entry, mat)
+    await asyncio.wait_for(started.wait(), timeout=2.0)
+    await mat.go_offline()
+    await asyncio.wait_for(cancelled.wait(), timeout=2.0)
+    assert entry.runtime_data._arm_task is None
 
 
 async def test_going_offline_makes_everything_unavailable(hass, entry, mat) -> None:
@@ -244,6 +314,28 @@ async def test_climate_controls(hass, entry, mat) -> None:
     assert (await _sent(mat, 4))[3] == "55AA010100CC"
 
 
+async def test_hvac_action_reflects_heating_idle_and_off(hass, entry, mat) -> None:
+    await bring_online(hass, entry, mat)
+    assert hass.states.get("climate.mat").attributes["hvac_action"] == "off"
+
+    mat.running, mat.target, mat.measured = True, 40, 35
+    mat.push_status()
+    await until(lambda: hass.states.get("climate.mat").attributes["hvac_action"] == "heating")
+
+    mat.measured = 40
+    mat.push_status()
+    await until(lambda: hass.states.get("climate.mat").attributes["hvac_action"] == "idle")
+
+    mat.measured = 42
+    mat.push_status()
+    await until(lambda: hass.states.get("climate.mat").attributes["current_temperature"] == 42)
+    assert hass.states.get("climate.mat").attributes["hvac_action"] == "idle"
+
+    mat.running = False
+    mat.push_status()
+    await until(lambda: hass.states.get("climate.mat").attributes["hvac_action"] == "off")
+
+
 async def test_set_temperature_out_of_range_is_rejected(hass, entry, mat) -> None:
     await bring_online(hass, entry, mat)
     with pytest.raises(Exception):  # noqa: B017 - schema validation or ServiceValidationError, both are fine
@@ -278,6 +370,8 @@ async def test_timer_and_remaining_time(hass, entry, mat) -> None:
     await _call(hass, "number", "set_value", entity_id="number.mat_timer", value=5)
     assert await _sent(mat) == ["55AA050500CC"]
     assert hass.states.get("number.mat_timer").state == "5"
+    mat.push_status()  # confirm 5:00 before simulating countdown
+    await until(lambda: entry.runtime_data._optimistic is None)
 
     mat.timer = (2, 30)
     mat.push_status()
@@ -286,6 +380,24 @@ async def test_timer_and_remaining_time(hass, entry, mat) -> None:
     mat.timer = (0, 0)
     mat.push_status()
     await until(lambda: hass.states.get("sensor.mat_timer_remaining").state == STATE_UNKNOWN)
+
+
+async def test_timer_under_one_hour_clamps_to_minimum(hass, entry, mat) -> None:
+    await bring_online(hass, entry, mat)
+    mat.timer = (0, 45)
+    mat.push_status()
+    await until(lambda: hass.states.get("sensor.mat_timer_remaining").state == "45")
+    assert hass.states.get("number.mat_timer").state == "1"
+
+    mat.timer = (0, 1)
+    mat.push_status()
+    await until(lambda: hass.states.get("sensor.mat_timer_remaining").state == "1")
+    assert hass.states.get("number.mat_timer").state == "1"
+
+    mat.timer = (0, 0)
+    mat.push_status()
+    await until(lambda: hass.states.get("sensor.mat_timer_remaining").state == STATE_UNKNOWN)
+    assert hass.states.get("number.mat_timer").state == STATE_UNKNOWN
 
 
 async def test_schedule_edits_keep_the_other_fields(hass, entry, mat) -> None:
@@ -384,6 +496,103 @@ async def test_optimistic_value_expires_after_three_seconds(hass, entry, mat) ->
     assert hass.states.get("climate.mat").attributes["temperature"] == 50
     await _fire(hass, 3.1)
     assert hass.states.get("climate.mat").attributes["temperature"] == 40
+
+
+async def test_inflight_stale_status_does_not_flicker_optimistic_state(hass, entry, mat, monkeypatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(mat_module, "monotonic", lambda: now[0])
+    mat.target, mat.measured, mat.timer = 40, 25, (1, 30)
+    await bring_online(hass, entry, mat)
+
+    await _call(hass, "climate", "set_temperature", entity_id="climate.mat", temperature=45)
+    await _sent(mat)
+    assert hass.states.get("climate.mat").attributes["temperature"] == 45
+
+    # Stale periodic status arrives 0.2 s later (within 0.8 s grace): still reports old target 40,
+    # but has fresh measured temperature and timer countdown.
+    now[0] = 1000.2
+    mat.target, mat.measured, mat.timer = 40, 26, (1, 29)
+    mat.push_status()
+    await until(lambda: hass.states.get("climate.mat").attributes["current_temperature"] == 26)
+    assert hass.states.get("climate.mat").attributes["temperature"] == 45  # no flicker
+    assert hass.states.get("sensor.mat_timer_remaining").state == "89"
+    assert entry.runtime_data._optimistic is not None
+    assert entry.runtime_data.status.target_c == 40
+
+    # Matching status arrives at 0.5 s: optimistic overlay clears immediately.
+    now[0] = 1000.5
+    mat.target = 45
+    mat.push_status()
+    await until(lambda: entry.runtime_data._optimistic is None)
+    assert hass.states.get("climate.mat").attributes["temperature"] == 45
+
+
+async def test_silent_unarm_triggers_rearm_without_resending_command(hass, entry, mat, arming, monkeypatch, caplog) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(mat_module, "monotonic", lambda: now[0])
+    await bring_online(hass, entry, mat)
+    mat.reply_to_query = False
+    await until(lambda: entry.runtime_data.commands_ready)
+    assert len(arming.calls) == 1
+
+    # Hold the second arming call so we can observe commands_ready drop to False during re-arming.
+    rearm_started = asyncio.Event()
+    allow_rearm = asyncio.Event()
+    orig_arming = arming
+
+    async def gated_arming(hass, address, lines, wait, *, matchers=None):
+        rearm_started.set()
+        await allow_rearm.wait()
+        return await orig_arming(hass, address, lines, wait, matchers=matchers)
+
+    monkeypatch.setattr(mat_module, "async_at_dialogue", gated_arming)
+
+    await _call(hass, "climate", "set_temperature", entity_id="climate.mat", temperature=45)
+    await _sent(mat)
+    mat.target = 40  # mat silently dropped the command (un-armed)
+
+    # Frame inside the 0.8 s stale grace must NOT count toward unconfirmed limit.
+    now[0] = 1000.3
+    mat.push_status()
+    await until(lambda: entry.runtime_data._status_seq >= 2)
+    assert not rearm_started.is_set()
+    assert entry.runtime_data.commands_ready
+
+    # 1st post-command unconfirmed status frame (after 0.8 s): clears optimistic, does not re-arm yet.
+    now[0] = 1001.0
+    mat.push_status()
+    await until(lambda: entry.runtime_data._optimistic is None)
+    assert not rearm_started.is_set()
+    assert entry.runtime_data.commands_ready
+
+    # 2nd consecutive post-command unconfirmed status frame: logs warning, clears controls_ready, re-arms.
+    now[0] = 1007.0
+    with caplog.at_level(logging.WARNING, logger="custom_components.catmat.mat"):
+        mat.push_status()
+        await asyncio.wait_for(rearm_started.wait(), timeout=2.0)
+
+    assert "Command to Mat was not confirmed; re-arming controls" in caplog.text
+    assert not entry.runtime_data.commands_ready
+    assert hass.states.get("binary_sensor.mat_controls_ready").state == STATE_OFF
+    assert mat.commands() == ["55AA022D00CC"]  # original command only; NEVER re-sent automatically
+
+    allow_rearm.set()
+    await until(lambda: entry.runtime_data.commands_ready)
+    assert len(arming.calls) == 2
+
+    # Cooldown (60 s): another unconfirmed command 15 s later does not trigger a 3rd re-arm.
+    now[0] = 1022.0
+    await _call(hass, "climate", "set_temperature", entity_id="climate.mat", temperature=46)
+    await _sent(mat, 2)
+    mat.target = 40
+    now[0] = 1023.0
+    mat.push_status()
+    await until(lambda: entry.runtime_data._optimistic is None)
+    now[0] = 1029.0
+    mat.push_status()
+    await asyncio.sleep(0.05)
+    assert len(arming.calls) == 2
+    assert mat.commands() == ["55AA022D00CC", "55AA022E00CC"]
 
 
 async def test_initial_query_is_retried_once_when_the_mat_does_not_answer(hass, entry, mat) -> None:

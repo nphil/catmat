@@ -53,7 +53,7 @@ const lum = ([r, g, b]) => { const f = (v) => { v /= 255; return v <= 0.03928 ? 
 const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
 const jobs = [];
-for (const theme of ["flat-light", "flat-dark", "glass-light", "glass-dark"]) for (const state of ["heat", "off", "offline", "fast", "sleep"]) jobs.push({ theme, state });
+for (const theme of ["flat-light", "flat-dark", "glass-light", "glass-dark"]) for (const state of ["heat", "off", "offline", "fast", "sleep", "arming", "cooling"]) jobs.push({ theme, state });
 for (const theme of ["flat-light", "flat-dark", "glass-light", "glass-dark"]) jobs.push({ theme, state: "heat", sheet: true });
 const filter = process.argv[2] ?? "";
 let bad = 0;

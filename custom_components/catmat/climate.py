@@ -54,10 +54,12 @@ class CatMatClimate(CatMatEntity, ClimateEntity):
 
     @property
     def hvac_action(self) -> HVACAction | None:
-        # The mat reports no separate "element energised" bit: running means heating.
+        # The mat reports no separate "element energised" bit; infer heating vs holding from measured vs target.
         if (status := self.status) is None:
             return None
-        return HVACAction.HEATING if status.running else HVACAction.OFF
+        if not status.running:
+            return HVACAction.OFF
+        return HVACAction.HEATING if status.measured_c < status.target_c else HVACAction.IDLE
 
     @property
     def native_current_temperature(self) -> float | None:
