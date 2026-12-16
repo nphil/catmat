@@ -6,8 +6,9 @@ Bluetooth name `SK-PetPad-01`). No vendor cloud, no account, no app, no MQTT add
 > Status: working on one real unit (Wi-Fi module firmware 1.0.2): setup, live status, temperature, on/off and display
 > unit verified on the mat. See [docs/architecture.md](docs/architecture.md) for what is proven and what is not yet.
 >
-> **Upgrading from 0.1.x:** controls need the mat to listen on a new topic. If Home Assistant shows a Repair issue
-> "not listening for commands", open the mat under Settings → Devices & services → CatMat and choose **Reconfigure**.
+> The mat's Wi-Fi module only passes commands to the heater after a short Bluetooth step each time it reconnects.
+> CatMat does that automatically (a Bluetooth adapter or ESPHome Bluetooth proxy must be in range); the diagnostic
+> "Controls ready" sensor shows it worked, and a Repair issue appears if it could not.
 
 ## How it works
 
@@ -16,7 +17,8 @@ Bluetooth name `SK-PetPad-01`). No vendor cloud, no account, no app, no MQTT add
    small message server that CatMat runs **inside Home Assistant** (port `18884`), with its own per-mat login.
    Your Wi-Fi password is sent to the mat and not stored.
 2. **Daily use, over Wi-Fi.** All controls and live status use that one local connection. Home Assistant sees the mat
-   go offline the moment its connection drops.
+   go offline the moment its connection drops. After each reconnect CatMat repeats one Bluetooth step that the mat's
+   Wi-Fi module needs before it passes commands on.
 
 The mat's own firmware is unchanged. The physical controller keeps working, and the vendor app can always set the mat
 up again. Recommended: block the mat from the internet on your router; it does not need it.

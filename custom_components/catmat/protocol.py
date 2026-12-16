@@ -233,9 +233,8 @@ class MatIdentity:
 def identity_for_mac(mac: str, ble_name: str) -> MatIdentity:
     """Topics follow the vendor app's shape, `device/<BLE name><mac with colons>/command|status`.
 
-    The mat's Wi-Fi module only hands messages to the heater controller when the command topic has this
-    shape: on firmware 1.0.2 (ESP32-C2) a `catmat/<mac>/command` subscription received and acknowledged
-    every command, but none reached the controller; the vendor-shaped topic works (verified 2026-12-15).
+    The shape matches what the mat's firmware was built for. What actually gates commands is arming over
+    Bluetooth after each reconnect (see `CatMatDevice.async_arm`); any topic works once armed.
     """
     colon_mac = ":".join(mac[i : i + 2] for i in range(0, 12, 2))
     return MatIdentity(

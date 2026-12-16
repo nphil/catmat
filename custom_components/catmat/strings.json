@@ -70,6 +70,9 @@
     "binary_sensor": {
       "connected": {
         "name": "Connected"
+      },
+      "controls_ready": {
+        "name": "Controls ready"
       }
     },
     "button": {
@@ -209,7 +212,11 @@
   "issues": {
     "not_subscribed": {
       "title": "{name} is not listening for commands",
-      "description": "The mat is online and reporting, but it is not subscribed to the topic Home Assistant sends commands on, so controls have no effect. This happens to mats set up with CatMat 0.1.3 or older. Open Settings > Devices & services > CatMat, choose Reconfigure on this mat and enter your Wi-Fi details again."
+      "description": "The mat is online and reporting, but it is not subscribed to the topic Home Assistant sends commands on, so controls have no effect. Press Refresh on the mat (this subscribes it over Bluetooth); if that does not help, open Settings > Devices & services > CatMat and choose Reconfigure on this mat."
+    },
+    "commands_not_armed": {
+      "title": "{name}: controls are not enabled",
+      "description": "The mat is online, but Home Assistant could not reach it over Bluetooth to enable its controls after it reconnected. Its Wi-Fi module only passes commands to the heater after that step. Check that a Bluetooth adapter or proxy is in range, then press Refresh on the mat."
     }
   }
 }

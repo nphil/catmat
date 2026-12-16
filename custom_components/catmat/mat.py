@@ -11,6 +11,7 @@ import logging
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
@@ -30,8 +31,13 @@ from .const import (
     OPTIMISTIC_WINDOW,
     QUERY_AFTER_COMMAND,
     SUBSCRIBE_GRACE,
+    ARM_ATTEMPTS,
+    ARM_RETRY,
+    ARM_TIMEOUT,
+    ARM_WAIT,
 )
 from .protocol import MatStatus
+from .provisioning import ProvisioningError, async_at_dialogue
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -74,6 +80,9 @@ class CatMatDevice:
         self._cancel_check: CALLBACK_TYPE | None = None
         self._cancel_retry: CALLBACK_TYPE | None = None
         self._cancel_sub_check: CALLBACK_TYPE | None = None
+        self.commands_ready = False  # command path armed over Bluetooth in the current MQTT session
+        self._session = 0
+        self._arming = False
 
     @property
     def _issue_id(self) -> str:
@@ -139,9 +148,12 @@ class CatMatDevice:
         _LOGGER.info("Mat %s connected", self.entry.title)
         self._reset_state()
         self.connected = True
+        self.commands_ready = False
+        self._session += 1
         self._cancel(self._cancel_sub_check)
         self._cancel_sub_check = async_call_later(self.hass, SUBSCRIBE_GRACE, self._check_subscribed)
         self._notify()
+        self.async_arm()  # also subscribes the command topic, so a mat that never does it by itself still works
 
     @callback
     def _on_ready(self) -> None:
@@ -151,12 +163,72 @@ class CatMatDevice:
         self._cancel(self._cancel_retry)
         self._cancel_retry = async_call_later(self.hass, INITIAL_QUERY_RETRY, self._initial_retry)
 
+    # -- command path ---------------------------------------------------------------------------
+    #
+    # The mat's Wi-Fi module (ESP32-C2, AT firmware 1.0.2) hands MQTT commands to the heater controller only
+    # after an `AT+MQTTSUB` sent over Bluetooth in the current MQTT session. Subscriptions it restores by itself
+    # after a reconnect (HA restart, power cut, Wi-Fi blip) are acknowledged but not forwarded (live, 2026-12-15).
+    # So after every (re)connect, re-subscribe the command topic once over Bluetooth.
+
+    @callback
+    def async_arm(self) -> None:
+        """Start arming the command path for the current session (no-op while one attempt is running)."""
+        if self._arming or self._stopped or not self.connected:
+            return
+        self._arming = True
+        self._spawn(self._async_arm(self._session), "arm command path")
+
+    async def _async_arm(self, session: int) -> None:
+        topic = self.link.command_topic
+        lines = [f'AT+MQTTUNSUB=0,{protocol.at_quote(topic)}', f"AT+MQTTSUB=0,{protocol.at_quote(topic)},1,1000"]
+        try:
+            for attempt in range(1, ARM_ATTEMPTS + 1):
+                if self._stopped or not self.connected or session != self._session:
+                    return
+                try:
+                    async with asyncio.timeout(ARM_TIMEOUT):
+                        transcript = await async_at_dialogue(self.hass, self.entry.data[CONF_ADDRESS], lines, ARM_WAIT)
+                except (ProvisioningError, TimeoutError) as err:
+                    _LOGGER.debug("Arming the command path failed (attempt %d): %s", attempt, err)
+                else:
+                    if "+MQTTSUB:OK" in transcript[-1]["reply"] or "ALREADY SUBSCRIBE" in transcript[-1]["reply"]:
+                        if session == self._session and self.connected:
+                            self.commands_ready = True
+                            ir.async_delete_issue(self.hass, DOMAIN, self._arm_issue_id)
+                            _LOGGER.debug("Command path armed for %s", self.entry.title)
+                            self._notify()
+                        return
+                    _LOGGER.debug("Unexpected reply while arming: %r", transcript[-1]["reply"])
+                if attempt < ARM_ATTEMPTS:
+                    await asyncio.sleep(ARM_RETRY)
+            if session == self._session and self.connected and not self._stopped:
+                _LOGGER.warning("Could not reach %s over Bluetooth to enable its controls", self.entry.title)
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    self._arm_issue_id,
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="commands_not_armed",
+                    translation_placeholders={"name": self.entry.title},
+                )
+        finally:
+            self._arming = False
+            if session != self._session and self.connected and not self.commands_ready:
+                self.async_arm()  # the mat reconnected while this attempt ran: arm the new session
+
+    @property
+    def _arm_issue_id(self) -> str:
+        return f"commands_not_armed_{self.entry.entry_id}"
+
     @callback
     def _on_disconnected(self) -> None:
         if self.connected:
             _LOGGER.info("Mat %s disconnected", self.entry.title)
         self._reset_state()
         self.connected = False
+        self.commands_ready = False
+        self._session += 1
         self._notify()
 
     @callback

@@ -52,6 +52,28 @@ def fast_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(mat_module, "COMMAND_GAP", 0)
 
 
+class FakeArming:
+    """Stands in for the Bluetooth `AT+MQTTSUB` dialogue that arms the mat's command path after each connect."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.fail = False
+
+    async def __call__(self, hass: HomeAssistant, address: str, lines: list[str], wait: float) -> list[dict[str, str]]:
+        self.calls.append(lines)
+        if self.fail:
+            raise provisioning.ProvisioningError("mat_not_found", "connect")
+        return [{"sent": lines[0], "reply": "OK\r\n"}, {"sent": lines[1], "reply": '+MQTTSUB:OK,"t",1\r\n'}]
+
+
+@pytest.fixture(autouse=True)
+def arming(monkeypatch: pytest.MonkeyPatch) -> FakeArming:
+    """No test reaches real Bluetooth: arming succeeds at once unless a test sets `arming.fail`."""
+    fake = FakeArming()
+    monkeypatch.setattr(mat_module, "async_at_dialogue", fake)
+    return fake
+
+
 def make_entry(
     port: int, *, mac: str = MAC, address: str = ADDRESS, title: str = "Mat", password: str = "pw"
 ) -> MockConfigEntry:

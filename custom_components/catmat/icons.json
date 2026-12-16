@@ -6,6 +6,12 @@
         "state": {
           "on": "mdi:wifi"
         }
+      },
+      "controls_ready": {
+        "default": "mdi:remote-off",
+        "state": {
+          "on": "mdi:remote"
+        }
       }
     },
     "button": {
