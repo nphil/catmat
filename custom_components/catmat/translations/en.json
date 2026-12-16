@@ -205,5 +205,11 @@
         }
       }
     }
+  },
+  "issues": {
+    "not_subscribed": {
+      "title": "{name} is not listening for commands",
+      "description": "The mat is online and reporting, but it is not subscribed to the topic Home Assistant sends commands on, so controls have no effect. This happens to mats set up with CatMat 0.1.3 or older. Open Settings > Devices & services > CatMat, choose Reconfigure on this mat and enter your Wi-Fi details again."
+    }
   }
 }

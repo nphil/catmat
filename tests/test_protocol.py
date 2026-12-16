@@ -164,10 +164,10 @@ def test_identity_and_mac() -> None:
     assert p.normalize_mac(" b8-7b-4d-b8-2c-14 ") == "b87b4db82c14"
     assert p.normalize_mac("b87b4d") is None
     assert p.normalize_mac("zz:7b:4d:b8:2c:14") is None
-    ident = p.identity_for_mac("b87b4db82c14")
+    ident = p.identity_for_mac("b87b4db82c14", "SK-PetPad-01")
     assert ident.client_id == ident.username == "catmat_b87b4db82c14"
-    assert ident.command_topic == "catmat/b87b4db82c14/command"
-    assert ident.status_topic == "catmat/b87b4db82c14/status"
+    assert ident.command_topic == "device/SK-PetPad-01b8:7b:4d:b8:2c:14/command"
+    assert ident.status_topic == "device/SK-PetPad-01b8:7b:4d:b8:2c:14/status"
 
 
 def test_at_lines_are_crlf_terminated_and_exact() -> None:

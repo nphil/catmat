@@ -10,8 +10,8 @@ Both sides MUST keep these keys stable. All entities use `has_entity_name = True
 | climate | `mat` (entity name = device name) | heating on/off + target + measured temp | `hvac_modes: [off, heat]`; native °C, `min_temp 27`, `max_temp 55`, `target_temperature_step 1`; `current_temperature` = measured (status byte 5); HA converts to °F for imperial users | — |
 | switch | `fast_heat` | Fast-Heat mode toggle (`55AA04`) | on/off | — |
 | switch | `sleep_mode` | Sleep mode toggle (`55AA06`) | on/off | — |
-| number | `timer` | auto-off timer to set (`55AA05`) | 1–23 h, step 1 | — |
-| sensor | `timer_remaining` | timer reported by the mat (status bytes 9:10) | minutes, `device_class: duration`; `unknown` when not reported | — |
+| number | `timer` | auto-off timer (`55AA05` sets it); shows the whole hours **remaining** (status byte 9 counts down) | 1–23 h, step 1 | — |
+| sensor | `timer_remaining` | remaining auto-off time (status bytes 9:10, live-verified countdown) | minutes, `device_class: duration`; `unknown` when not reported | — |
 | switch | `schedule` | schedule enabled (`55AA08` E byte) | on/off | config |
 | time | `schedule_start` | schedule start time | HH:MM | config |
 | number | `schedule_duration` | schedule length | 1–23 h | config |

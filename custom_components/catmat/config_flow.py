@@ -91,6 +91,7 @@ class CatMatConfigFlow(ConfigFlow, domain=DOMAIN):
     """Bluetooth discovery or manual pick -> confirm -> Wi-Fi -> broker -> provisioning progress."""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         self._address: str | None = None
@@ -288,6 +289,7 @@ class CatMatConfigFlow(ConfigFlow, domain=DOMAIN):
             port=self._port,
             mqtt_password=self._mqtt_password,
             expected_mac=self._expected_mac,
+            ble_name=self._ble_name,
         )
         try:
             self._result = await async_provision(self.hass, request, self._prepare_link, self._completed.append)

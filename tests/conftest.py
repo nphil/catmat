@@ -55,8 +55,10 @@ def fast_commands(monkeypatch: pytest.MonkeyPatch) -> None:
 def make_entry(
     port: int, *, mac: str = MAC, address: str = ADDRESS, title: str = "Mat", password: str = "pw"
 ) -> MockConfigEntry:
+    colon = ":".join(mac[i : i + 2] for i in range(0, 12, 2))
     return MockConfigEntry(
         domain=DOMAIN,
+        minor_version=2,
         unique_id=address,
         title=title,
         data={
@@ -65,8 +67,8 @@ def make_entry(
             CONF_WIFI_MAC: mac,
             CONF_USERNAME: f"catmat_{mac}",
             CONF_PASSWORD_MQTT: password,
-            CONF_COMMAND_TOPIC: f"catmat/{mac}/command",
-            CONF_STATUS_TOPIC: f"catmat/{mac}/status",
+            CONF_COMMAND_TOPIC: f"device/SK-PetPad-01{colon}/command",
+            CONF_STATUS_TOPIC: f"device/SK-PetPad-01{colon}/status",
             CONF_BROKER_HOST: "127.0.0.1",
             CONF_BROKER_PORT: port,
         },
