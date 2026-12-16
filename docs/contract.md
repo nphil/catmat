@@ -1,0 +1,35 @@
+# CatMat — integration ⇄ card contract
+
+The `catmat` Home Assistant integration (domain `catmat`, `custom_components/catmat/`) exposes one HA device per mat.
+The Lovelace card (`custom:catmat-card`, file `custom_components/catmat/www/catmat-card.js`, auto-registered by the
+integration) finds every entity of that device through `hass.entities[*].device_id` + `translation_key`.
+Both sides MUST keep these keys stable. All entities use `has_entity_name = True`.
+
+| Platform | translation_key | What | Values / units | Category |
+|---|---|---|---|---|
+| climate | `mat` (entity name = device name) | heating on/off + target + measured temp | `hvac_modes: [off, heat]`; native °C, `min_temp 27`, `max_temp 55`, `target_temperature_step 1`; `current_temperature` = measured (status byte 5); HA converts to °F for imperial users | — |
+| switch | `fast_heat` | Fast-Heat mode toggle (`55AA04`) | on/off | — |
+| switch | `sleep_mode` | Sleep mode toggle (`55AA06`) | on/off | — |
+| number | `timer` | auto-off timer to set (`55AA05`) | 1–23 h, step 1 | — |
+| sensor | `timer_remaining` | timer reported by the mat (status bytes 9:10) | minutes, `device_class: duration`; `unknown` when not reported | — |
+| switch | `schedule` | schedule enabled (`55AA08` E byte) | on/off | config |
+| time | `schedule_start` | schedule start time | HH:MM | config |
+| number | `schedule_duration` | schedule length | 1–23 h | config |
+| select | `schedule_repeat` | schedule repeat | options `once`, `daily` | config |
+| number | `sleep_stage_1`…`sleep_stage_4` | Sleep-mode stage temperatures (`55AA11`) | 27–54 °C | config |
+| select | `display_unit` | unit shown on the mat's own controller (`55AA03`) | `celsius`, `fahrenheit` | config |
+| binary_sensor | `connected` | mat's MQTT session to HA is open | connectivity | diagnostic |
+| button | `refresh` | ask the mat for fresh status (`55AA07`) | — | diagnostic |
+
+State rules the card relies on
+- Every entity is `unavailable` while the mat is not connected. Never show stale values as live: when `connected` is off,
+  the card shows an offline state and disables controls.
+- Commands update state optimistically for at most 3 s; the mat's next status frame is the truth.
+- `climate.hvac_action` is `heating` when on, `off` when paused (the mat reports no separate "element energised" bit).
+
+Card config
+```yaml
+type: custom:catmat-card
+entity: climate.heated_bed   # the climate entity; everything else is discovered from its device
+name: Heated bed             # optional override
+```

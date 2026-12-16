@@ -1,0 +1,127 @@
+# CatMat integration — architecture
+
+Home Assistant custom integration `catmat` for the DiroPet PL45-45 heated cat mat (BLE name `SK-PetPad-01`, stock
+firmware). Local only: the mat is told, once over Bluetooth, to join your Wi-Fi and connect to an MQTT server that runs
+**inside Home Assistant**. After that, all control and status travel over that one connection. No vendor cloud, no
+external MQTT broker, no add-on.
+
+Binding specs: `contract.md` (entities the card relies on), `wifi-cloud.md` (§1.2 AT sequence, §2.4 commands, §2.5 status
+frame, §2.7 semantics), `ble-protocol.md`. Entity keys in `contract.md` must not change without the card.
+
+## Layout (`custom_components/catmat/`)
+
+| File | Role |
+|---|---|
+| `protocol.py` | Pure functions, no I/O: frame builders (`55AA..CC`), `parse_status` → `MatStatus`, clock-drift check, MAC/identity helpers, AT-line builders and reply matchers for provisioning. |
+| `broker.py` | The embedded MQTT server (`CatMatBroker`, `DeviceLink`, `_Session`). asyncio streams, MQTT 3.1.1 (and 3.1) subset: CONNECT/auth, PUBLISH QoS 0/1/2 inbound, QoS 1 outbound, SUBSCRIBE, PING, DISCONNECT, keep-alive timeout (×1.5), CONNECT timeout 10 s, packet-size and write-buffer limits. Not a general broker: only logins registered as `DeviceLink`s are accepted. |
+| `shared.py` | One broker per Home Assistant run, ref-counted by config entries and by running config flows. Port is global (`PortMismatchError`). Closed on last release and on HA stop. |
+| `mat.py` | `CatMatDevice`: per-entry runtime model. Holds the `DeviceLink`, latest status, optimistic overlay, command pipeline (serialised, 0.2 s apart), timers, clock sync. |
+| `provisioning.py` | BLE side of setup: connect via HA's Bluetooth stack (local adapters and proxies), run the AT dialogue, release the link in `finally`. |
+| `config_flow.py` | Discovery/pick → confirm → Wi-Fi → broker → progress → create entry; reconfigure. |
+| `entity.py` + platforms | `climate`, `switch`, `number`, `select`, `sensor`, `time`, `binary_sensor`, `button`. All push-based (`should_poll = False`), `translation_key` per `contract.md`. |
+| `__init__.py` | Entry setup/unload; registers the Lovelace card (`/catmat_static`, `www/catmat-card.js`) once per HA run. |
+| `diagnostics.py` | Download with password, Wi-Fi name, MAC, address, topics, login redacted. |
+| `www/` | Card bundle (owned by the card work, not by this document). |
+| `brand/` | Eight PNGs from `tools/render_brand.py` (served by HA directly). |
+
+## How the mat's identity works
+
+Each mat gets its **own MQTT login**, created at setup: client id and username `catmat_<wifi-mac-12hex>`, a random
+password (`secrets.token_urlsafe(18)`, stored in the entry, never logged), topics `catmat/<mac>/command` (HA → mat) and
+`catmat/<mac>/status` (mat → HA). The mat's Wi-Fi MAC comes from `AT+CIPSTAMAC?`, the first thing asked. The Wi-Fi SSID
+and password are only sent to the mat; they are **not** stored in the config entry (the flow keeps them in memory until
+it ends).
+
+## Setup flow (what happens when you add a mat)
+
+1. Bluetooth discovery (`local_name: SK-PetPad*`) or manual pick of a connectable `SK-PetPad*` device.
+2. Name, then Wi-Fi SSID and password (validated: SSID 1–32 bytes, password 1–64 bytes, no control characters; the AT
+   escaping `\"`, `\,`, `\\` is applied by `protocol.at_quote`).
+3. Broker address and port. Default host: this machine's LAN address (`network.async_get_source_ip`). Default port
+   **18884**. The flow starts (or joins) the shared broker right here, so port errors show on the form
+   (`port_in_use`, `port_mismatch`).
+4. Provisioning task (progress screen), steps with per-step timeouts:
+   `AT+CIPSTAMAC?` (5 s) → register the login on the broker → `AT+CWJAP` (30 s, `WIFI GOT IP`) → `AT+MQTTUSERCFG` (5 s)
+   → `AT+MQTTCONN` (15 s, `+MQTTCONNECTED` **or** the broker saw the login) → `AT+MQTTSUB` (10 s,
+   `+MQTTAUTOSUB:OK` / `ALREADY SUBSCRIBE` **or** the broker saw the SUBSCRIBE) → `AT+MQTTPUBSET` (5 s).
+5. On failure the form names the failed step and the last step that worked; "Submit" returns to the Wi-Fi form (SSID
+   pre-filled). Error codes: `mat_not_found`, `ble_error`, `wifi_failed`, `broker_unreachable`, `timeout`, `mat_error`,
+   `mac_mismatch`, `unknown`.
+6. On success the entry is created. The flow's temporary `DeviceLink` is replaced by the entry's own in
+   `CatMatBroker.register`, which **moves the mat's live session and subscription over**, so the mat stays connected
+   across the hand-over and the first status arrives within a second.
+
+**Reconfigure** redoes steps 2–4 for an existing entry with its existing login and the stored Wi-Fi MAC as
+`expected_mac` (`mac_mismatch` if another mat answers). The port cannot change while any mat is configured
+(`port_mismatch`): remove all mats first. The flow never replaces a live registration.
+
+## Runtime
+
+- Entry setup acquires the shared broker (`PortMismatchError` → setup error, `OSError` → retry later), creates
+  `CatMatDevice`, registers its link, forwards the platforms. It never waits for the mat.
+- The mat connects when it likes (it reconnects by itself after power loss or HA restart). `on_connected` → entities
+  become available, status is unknown. When the mat subscribes to its command topic (`on_ready`) the integration sends
+  the query `55AA070000CC`, and once more after 5 s if no status arrived.
+- Every status frame (24 bytes, `AA 55 01 …`) replaces the state. Disconnect → state cleared, all entities
+  `unavailable` (the `connected` binary sensor goes `off`, never unavailable). No `RestoreEntity`: stale values are
+  never shown.
+- Commands: serialised under a lock, at least 0.2 s apart (the gap is enforced before sending, so a lone command has no
+  added latency). The new value is shown optimistically for ≤ 3 s; if the mat sends no status within 1.5 s, a query is
+  sent. Whatever arrives next is the truth.
+- Schedule and sleep-stage edits re-send the other fields as the mat last reported them (the mat takes one frame for
+  all of them). They need a known status (`status_unknown` error otherwise).
+- Clock: when a status frame's clock differs from HA's local time by more than 120 s (compared modulo 12 h like the vendor
+  app) a clock frame `55AA10hhmmCC` is sent, at most once per 10 minutes.
+- Frames sent **without** a user action: the query and the clock sync only. Nothing here ever turns heating on by
+  itself (reconnect, restore and startup send no heat/start frame). This is covered by tests.
+
+## Resource handling
+
+- One TCP listener for all mats, bound once, closed when the last config entry/flow lets go and on HA stop
+  (`async_add_shutdown_job` + `EVENT_HOMEASSISTANT_STOP`, both idempotent).
+- Timers (`async_call_later`) and background tasks (`entry.async_create_background_task`) are cancelled on unload.
+- BLE: `async_provision` disconnects and stops notifications in `finally`; the connection attempt is bounded (20 s).
+- All socket and BLE waits are bounded; slow MQTT consumers are dropped (write buffer > 64 KiB); malformed or oversize
+  packets close the session.
+
+## Security notes
+
+- The listener accepts only registered logins; wrong or missing credentials get CONNACK 5 and a close. Passwords are
+  never logged; diagnostics redact secrets, SSID, MAC, address and topics.
+- MQTT here is plain TCP (the mat's firmware supports a TLS flag, unused). Put the port on a network the mat can reach
+  and nothing else needs to; the per-mat password limits who can talk to the mat's topics, not who can see traffic.
+
+## Tests (`/data/home/.cache/kestrel-ha-venv/bin/python -m pytest`)
+
+Real HA harness (`pytest_homeassistant`, HA 2026.12.2). Sockets are real (loopback). Independent test MQTT client and
+mat simulator in `tests/fake_mqtt.py`; fake Wi-Fi module behind BLE in `tests/fake_ble.py` (it really connects to the
+broker, so the setup hand-over is exercised). Files: `test_protocol`, `test_broker`, `test_device`, `test_config_flow`,
+`test_strings`.
+
+## Verified vs not verified
+
+Verified by tests: frame bytes against the documented layout, parser, broker behaviour against an independent MQTT
+client, config/reconfigure flows with every error path, entity behaviour end to end, no actuation on connect, timers
+cleaned up, redaction, card registration call.
+
+**Not verified against the real mat** (no connection to it was allowed): everything marked `[ASSUMPTION]` below. The
+first live run should watch the log (`custom_components.catmat` at debug) and check the five points in bold.
+
+## Protocol assumptions
+
+1. Status payload is the raw 24 bytes (also accepted as 48 ASCII hex characters).
+2. The mat publishes status only on query or on change, hence the post-command query.
+3. A 0.2 s gap between frames is safe for the mat.
+4. **The module follows ESP-AT escaping (`\"`, `\,`, `\\`) in AT strings.**
+5. A whole AT line per BLE write (chunked only above the characteristic's write size) is accepted; the module
+   reassembles by CRLF.
+6. **The reply to `AT+CIPSTAMAC?` is `+CIPSTAMAC:"xx:xx:xx:xx:xx:xx"`** and that MAC works as an identifier.
+7. **The module accepts a non-vendor broker, plain TCP, and our client id, username and topics.**
+8. The module's MQTT clean-session behaviour is unknown, so subscriptions persist only for `clean_session=0` connections;
+   readiness is taken from a SUBSCRIBE actually seen.
+9. Timer bytes 9/10 are hours/minutes of the timer value or remaining time (undetermined which).
+10. Unit byte: `00` = °C, anything else = °F. Temperatures in the status frame are °C either way.
+11. A bare `OK` is not accepted for the subscribe step; a SUBSCRIBE seen by the broker counts instead.
+12. Provisioning refuses an empty Wi-Fi password, like the vendor app.
+13. Sleep-stage range 27–54 °C, target range 27–55 °C.
+14. **Clock sync rule: >120 s drift (mod 12 h), at most every 10 min.**
