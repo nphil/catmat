@@ -14,14 +14,16 @@ import voluptuous as vol
 from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady, ServiceValidationError
+from homeassistant.const import CONF_ADDRESS
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util.hass_dict import HassKey
 
 from .const import CARD_FILE, CARD_STATIC_BASE, CONF_BROKER_PORT, DOMAIN, PLATFORMS, VERSION
 from .mat import CatMatDevice
+from .provisioning import ProvisioningError, async_at_dialogue
 from .shared import PortMismatchError, async_acquire_broker, async_release_broker
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,8 +41,24 @@ SEND_FRAME_SCHEMA = vol.Schema(
         vol.Required("payload"): cv.string,
         vol.Optional("as_text", default=False): cv.boolean,
         vol.Optional("qos", default=1): vol.All(vol.Coerce(int), vol.In((0, 1))),
+        vol.Optional("topic"): cv.string,
     }
 )
+SERVICE_SEND_AT = "send_at"
+SEND_AT_SCHEMA = vol.Schema(
+    {
+        vol.Required("config_entry_id"): cv.string,
+        vol.Required("lines"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Optional("wait", default=3.0): vol.All(vol.Coerce(float), vol.Range(min=0.5, max=30)),
+    }
+)
+
+
+def _loaded_entry(hass: HomeAssistant, entry_id: str) -> CatMatConfigEntry:
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+        raise ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_loaded")
+    return entry
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -48,9 +66,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     await _async_register_card(hass)
 
     async def _send_frame(call: ServiceCall) -> None:
-        entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
-        if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
-            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_loaded")
+        entry = _loaded_entry(hass, call.data["config_entry_id"])
         text: str = call.data["payload"]
         if call.data["as_text"]:
             payload = text.encode()
@@ -59,9 +75,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
                 payload = bytes.fromhex(text.replace(" ", ""))
             except ValueError as err:
                 raise ServiceValidationError(translation_domain=DOMAIN, translation_key="bad_hex") from err
-        await entry.runtime_data.async_send_raw(payload, call.data["qos"])
+        await entry.runtime_data.async_send_raw(payload, call.data["qos"], call.data.get("topic"))
+
+    async def _send_at(call: ServiceCall) -> ServiceResponse:
+        entry = _loaded_entry(hass, call.data["config_entry_id"])
+        try:
+            transcript = await async_at_dialogue(hass, entry.data[CONF_ADDRESS], call.data["lines"], call.data["wait"])
+        except ProvisioningError as err:
+            raise HomeAssistantError(f"Bluetooth dialogue failed: {err.code}") from err
+        return {"transcript": transcript}
 
     hass.services.async_register(DOMAIN, SERVICE_SEND_FRAME, _send_frame, schema=SEND_FRAME_SCHEMA)
+    hass.services.async_register(
+        DOMAIN, SERVICE_SEND_AT, _send_at, schema=SEND_AT_SCHEMA, supports_response=SupportsResponse.ONLY
+    )
     return True
 
 

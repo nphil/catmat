@@ -88,6 +88,9 @@
   "services": {
     "send_frame": {
       "service": "mdi:console-line"
+    },
+    "send_at": {
+      "service": "mdi:bluetooth-transfer"
     }
   }
 }

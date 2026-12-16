@@ -180,6 +180,28 @@
         "qos": {
           "name": "QoS",
           "description": "MQTT delivery level, 0 or 1."
+        },
+        "topic": {
+          "name": "Topic",
+          "description": "Send to this MQTT topic instead of the mat's command topic (protocol testing)."
+        }
+      }
+    },
+    "send_at": {
+      "name": "Send AT over Bluetooth",
+      "description": "Advanced: connect to the mat over Bluetooth, send AT lines to its Wi-Fi module and return what it answered. Can change the mat's network settings.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Mat",
+          "description": "The CatMat entry."
+        },
+        "lines": {
+          "name": "Lines",
+          "description": "AT command lines, one per item, without line endings."
+        },
+        "wait": {
+          "name": "Wait",
+          "description": "Seconds to collect the answer to each line."
         }
       }
     }

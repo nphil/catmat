@@ -240,6 +240,23 @@ async def async_provision(
         await _release(client)
 
 
+async def async_at_dialogue(hass: HomeAssistant, address: str, lines: list[str], wait: float) -> list[dict[str, str]]:
+    """Advanced: send AT lines to the mat over Bluetooth and return what it answered to each (no checks)."""
+    client = await async_connect_client(hass, address)
+    dialog = _Dialog()
+    transcript: list[dict[str, str]] = []
+    try:
+        await client.start_notify(CHAR_UUID, lambda _char, data: dialog.feed(data))
+        for line in lines:
+            dialog.reset()
+            await _write_line(client, line.encode() + b"\r\n", STAGE_CONNECT)
+            await asyncio.sleep(wait)
+            transcript.append({"sent": line, "reply": dialog._buffer})  # noqa: SLF001 - same module
+        return transcript
+    finally:
+        await _release(client)
+
+
 async def _release(client: BleakClient) -> None:
     """Always give the GATT link back; never raise."""
     try:

@@ -465,12 +465,12 @@ class CatMatBroker:
             return None
         return link
 
-    def publish(self, link: DeviceLink, payload: bytes, qos: int = 1) -> bool:
-        """Send `payload` to the mat on its command topic. False when it is not connected and subscribed."""
+    def publish(self, link: DeviceLink, payload: bytes, qos: int = 1, topic: str | None = None) -> bool:
+        """Send `payload` to the mat on its command topic (or `topic`). False when it is not connected and subscribed."""
         session = link.session
         if session is None or not link.ready:
             return False
-        session.publish(link.command_topic, payload, qos)
+        session.publish(topic or link.command_topic, payload, qos)
         return not session.closed
 
     # -- connections --------------------------------------------------------------------------
