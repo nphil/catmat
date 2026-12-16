@@ -16,6 +16,7 @@ from collections.abc import Callable
 import contextlib
 import hmac
 import logging
+import socket
 import struct
 
 from .const import CONNECT_TIMEOUT, KEEPALIVE_GRACE, MAX_PACKET_SIZE, MAX_WRITE_BUFFER
@@ -484,6 +485,9 @@ class CatMatBroker:
         return None
 
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if (sock := writer.get_extra_info("socket")) is not None:
+            with contextlib.suppress(OSError):
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         session = _Session(self, reader, writer)
         task = asyncio.current_task()
         if task is not None:

@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cToUnit, discover, formatDuration, heatFraction, matClimates, modeOf, readView, unitToC } from "../src/model.ts";
+import { cToUnit, discover, formatDuration, heatFraction, matClimates, modeOf, readView, statusOf, unitToC } from "../src/model.ts";
 import { Optimistic } from "../src/optimistic.ts";
 
 const entities = {
   "climate.heated_bed": { entity_id: "climate.heated_bed", device_id: "d1", platform: "catmat", translation_key: "mat" },
   "switch.heated_bed_fast_heat": { entity_id: "switch.heated_bed_fast_heat", device_id: "d1", translation_key: "fast_heat" },
   "binary_sensor.heated_bed_connected": { entity_id: "binary_sensor.heated_bed_connected", device_id: "d1", translation_key: "connected" },
+  "binary_sensor.heated_bed_controls_ready": { entity_id: "binary_sensor.heated_bed_controls_ready", device_id: "d1", translation_key: "controls_ready" },
   "sensor.heated_bed_timer_remaining": { entity_id: "sensor.heated_bed_timer_remaining", device_id: "d1", translation_key: "timer_remaining" },
   "switch.other_fast_heat": { entity_id: "switch.other_fast_heat", device_id: "d2", translation_key: "fast_heat" },
   "climate.house": { entity_id: "climate.house", device_id: "d3", platform: "nest", translation_key: null },
@@ -15,9 +16,10 @@ const hass = (over = {}) => ({
   entities,
   config: { unit_system: { temperature: "°F" } },
   states: {
-    "climate.heated_bed": { entity_id: "climate.heated_bed", state: "heat", attributes: { temperature: 104, current_temperature: 98 } },
+    "climate.heated_bed": { entity_id: "climate.heated_bed", state: "heat", attributes: { temperature: 104, current_temperature: 98, hvac_action: "heating" } },
     "switch.heated_bed_fast_heat": { state: "on", attributes: {} },
     "binary_sensor.heated_bed_connected": { state: "on", attributes: {} },
+    "binary_sensor.heated_bed_controls_ready": { state: "on", attributes: {} },
     "sensor.heated_bed_timer_remaining": { state: "479", attributes: {} },
     ...over,
   },
@@ -43,11 +45,43 @@ test("a connected mat reads in whole Celsius", () => {
   const h = hass();
   const view = readView(h, discover(h, "climate.heated_bed"));
   assert.equal(view.online, true);
+  assert.equal(view.controlsReady, true);
   assert.equal(view.targetC, 40);
   assert.equal(view.measuredC, 37);
   assert.equal(view.fast, true);
   assert.equal(view.remainingMin, 479);
   assert.equal(modeOf(view), "fast");
+  assert.equal(statusOf(view), "fast");
+});
+
+test("controls_ready distinguishes armed, arming, unknown and absent", () => {
+  const armingH = hass({ "binary_sensor.heated_bed_controls_ready": { state: "off", attributes: {} } });
+  assert.equal(readView(armingH, discover(armingH, "climate.heated_bed")).controlsReady, false);
+
+  const unknownH = hass({ "binary_sensor.heated_bed_controls_ready": { state: "unknown", attributes: {} } });
+  assert.equal(readView(unknownH, discover(unknownH, "climate.heated_bed")).controlsReady, null);
+
+  const legacyEntities = { ...entities };
+  delete legacyEntities["binary_sensor.heated_bed_controls_ready"];
+  const legacyH = { ...hass(), entities: legacyEntities };
+  assert.equal(readView(legacyH, discover(legacyH, "climate.heated_bed")).controlsReady, null);
+});
+
+test("statusOf distinguishes Heating, Holding and Cooling honestly", () => {
+  const heatingH = hass({ "switch.heated_bed_fast_heat": { state: "off", attributes: {} } });
+  assert.equal(statusOf(readView(heatingH, discover(heatingH, "climate.heated_bed"))), "heating");
+
+  const holdingH = hass({
+    "switch.heated_bed_fast_heat": { state: "off", attributes: {} },
+    "climate.heated_bed": { entity_id: "climate.heated_bed", state: "heat", attributes: { temperature: 104, current_temperature: 104, hvac_action: "off" } },
+  });
+  assert.equal(statusOf(readView(holdingH, discover(holdingH, "climate.heated_bed"))), "holding");
+
+  const coolingH = hass({
+    "switch.heated_bed_fast_heat": { state: "off", attributes: {} },
+    "climate.heated_bed": { entity_id: "climate.heated_bed", state: "heat", attributes: { temperature: 95, current_temperature: 104, hvac_action: "off" } },
+  });
+  assert.equal(statusOf(readView(coolingH, discover(coolingH, "climate.heated_bed"))), "cooling");
 });
 
 test("an unconnected mat shows no values at all", () => {

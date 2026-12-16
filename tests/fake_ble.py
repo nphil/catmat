@@ -101,12 +101,13 @@ class FakeBle:
             elif self.broker == "ok":
                 client_id, username, password = self._creds
                 mat = FakeMat(client_id.removeprefix("catmat_"), password)
+                self.mat = mat
                 _present, rc = await mat.connect(int(match.group(2)), client_id, username, password)
                 if rc != 0:
+                    self.mat = None
                     mat.close()
                     self._say(f"ERROR{CRLF}")
                 else:
-                    self.mat = mat
                     self._say(f'+MQTTCONNECTED:0,1,"{match.group(1)}",{match.group(2)},"",1{CRLF}{CRLF}OK{CRLF}')
         elif line.startswith("AT+MQTTSUB="):
             topic = re.match(r'AT\+MQTTSUB=0,"([^"]*)",1,1000$', line).group(1)

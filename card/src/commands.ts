@@ -16,10 +16,19 @@ const STAGES = ["sleep_stage_1", "sleep_stage_2", "sleep_stage_3", "sleep_stage_
 export function withLocal(view: View, store: Store): View {
   if (!view.online) return view;
   const pick = <T extends Value>(field: Field, actual: T | null): T | null => store.resolve(field, actual) as T | null;
+  const power = pick("power", view.power);
+  const targetC = pick("targetC", view.targetC);
+  const heating =
+    power !== view.power || targetC !== view.targetC
+      ? power && targetC !== null && view.measuredC !== null
+        ? view.measuredC < targetC
+        : power ? null : false
+      : view.heating;
   return {
     ...view,
-    power: pick("power", view.power),
-    targetC: pick("targetC", view.targetC),
+    power,
+    heating,
+    targetC,
     fast: pick("fast", view.fast),
     sleep: pick("sleep", view.sleep),
     timerH: pick("timerH", view.timerH),

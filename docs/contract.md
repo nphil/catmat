@@ -10,7 +10,7 @@ Both sides MUST keep these keys stable. All entities use `has_entity_name = True
 | climate | `mat` (entity name = device name) | heating on/off + target + measured temp | `hvac_modes: [off, heat]`; native °C, `min_temp 27`, `max_temp 55`, `target_temperature_step 1`; `current_temperature` = measured (status byte 5); HA converts to °F for imperial users | — |
 | switch | `fast_heat` | Fast-Heat mode toggle (`55AA04`) | on/off | — |
 | switch | `sleep_mode` | Sleep mode toggle (`55AA06`) | on/off | — |
-| number | `timer` | auto-off timer (`55AA05` sets it); shows the whole hours **remaining** (status byte 9 counts down) | 1–23 h, step 1 | — |
+| number | `timer` | auto-off timer (`55AA05` sets it); shows the whole hours **remaining** (status byte 9 counts down; `< 1 h` remaining clamps to `1`) | 1–23 h, step 1 | — |
 | sensor | `timer_remaining` | remaining auto-off time (status bytes 9:10, live-verified countdown) | minutes, `device_class: duration`; `unknown` when not reported | — |
 | switch | `schedule` | schedule enabled (`55AA08` E byte) | on/off | config |
 | time | `schedule_start` | schedule start time | HH:MM | config |
@@ -25,11 +25,16 @@ Both sides MUST keep these keys stable. All entities use `has_entity_name = True
 State rules the card relies on
 - Every entity is `unavailable` while the mat is not connected. Never show stale values as live: when `connected` is off,
   the card shows an offline state and disables controls.
-- Commands update state optimistically for at most 3 s; the mat's next status frame is the truth.
+- Commands update state optimistically for at most 3 s; an in-flight non-matching status frame within 0.8 s refreshes
+  non-command fields without flickering the optimistic value, and a matching frame (or any frame after 0.8 s) replaces
+  it with truth.
 - `controls_ready` off while `connected` is on means commands are not reaching the heater yet (arming over
-  Bluetooth runs automatically within seconds of each reconnect). The card may show a quiet "Getting controls
-  ready" hint then; it must not hide live status.
-- `climate.hvac_action` is `heating` when on, `off` when paused (the mat reports no separate "element energised" bit).
+  Bluetooth runs automatically after each reconnect, and also triggers automatically if 2 post-command status frames
+  fail to confirm a command). The card shows a quiet "Enabling controls…" banner with Retry; it must not hide live
+  status.
+- `climate.hvac_action` is `heating` when on and `current_temperature < temperature`, `idle` when on and
+  `current_temperature >= temperature`, and `off` when paused (inferred from running + temperatures; the mat reports no
+  separate "element energised" bit).
 
 Card config
 ```yaml

@@ -69,9 +69,9 @@ const click = (page, sel) => page.evaluate((s) => window.__card.shadowRoot.query
   await page.mouse.down();
   for (const [x, y] of [[120, 24], [190, 70], [214, 130], [200, 175], [120, 200], [40, 175]]) { await page.mouse.move(...at(x, y), { steps: 4 }); }
   await page.mouse.up();
-  await page.waitForTimeout(700);
+  await page.waitForTimeout(150);
   const c = await calls(page);
-  check("drag makes one call", c.length === 1, c.join(" | "));
+  check("drag commits immediately on release with one call", c.length === 1, c.join(" | "));
   check("dragging through the gap ends at the nearer end (55 °C = 131 °F)", c[0]?.includes('"temperature":131'), c[0]);
   await page.close();
 }
@@ -148,6 +148,35 @@ const click = (page, sel) => page.evaluate((s) => window.__card.shadowRoot.query
   const page = await open("state=heat&unit=%C2%B0C");
   check("Celsius home shows 40", (await hero(page)) === "40", await hero(page));
   await page.close();
+}
+// 11. controls_ready arming state: live temp stays visible, controls disabled, Retry presses refresh
+{
+  const page = await open("state=arming&theme=flat-light");
+  check("arming shows live target temperature", (await hero(page)) === "104", await hero(page));
+  check("arming banner shown", await page.evaluate(() => /Enabling controls/.test(window.__card.shadowRoot.querySelector(".notice.arming")?.textContent ?? "")));
+  check("arming disables actuation controls", await page.evaluate(() => [...window.__card.shadowRoot.querySelectorAll(".tile, .power, .dial-controls catmat-lu-button, .timer-control catmat-lu-button")].every((e) => e.disabled || e.hasAttribute("disabled"))));
+  await click(page, ".notice.arming .retry");
+  await page.waitForTimeout(100);
+  const c = await calls(page);
+  check("arming Retry calls button.press on refresh", c.length === 1 && c[0].includes("button.press") && c[0].includes("heated_bed_refresh"), c.join(" | "));
+  await page.close();
+}
+// 12. cooling status & Auto-off stepper
+{
+  const page = await open("state=cooling&theme=flat-light");
+  const statusText = await page.evaluate(() => window.__card.shadowRoot.querySelector(".status")?.textContent?.trim() ?? "");
+  check("cooling shows Cooling status", statusText === "Cooling", statusText);
+  await page.close();
+  const p2 = await open("state=heat");
+  const longer = await p2.evaluateHandle(() => window.__card.shadowRoot.querySelector("catmat-lu-button[label='Longer Auto-off']"));
+  const b = await longer.boundingBox();
+  await p2.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await p2.mouse.down();
+  await p2.mouse.up();
+  await p2.waitForTimeout(600);
+  const c = await calls(p2);
+  check("Auto-off stepper sends number.set_value with 9", c.length === 1 && c[0].includes("number.set_value") && c[0].includes('"value":9'), c.join(" | "));
+  await p2.close();
 }
 await browser.close();
 server.close();

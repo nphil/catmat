@@ -59,7 +59,9 @@ class FakeArming:
         self.calls: list[list[str]] = []
         self.fail = False
 
-    async def __call__(self, hass: HomeAssistant, address: str, lines: list[str], wait: float) -> list[dict[str, str]]:
+    async def __call__(
+        self, hass: HomeAssistant, address: str, lines: list[str], wait: float, *, matchers: Any = None
+    ) -> list[dict[str, str]]:
         self.calls.append(lines)
         if self.fail:
             raise provisioning.ProvisioningError("mat_not_found", "connect")
@@ -71,6 +73,7 @@ def arming(monkeypatch: pytest.MonkeyPatch) -> FakeArming:
     """No test reaches real Bluetooth: arming succeeds at once unless a test sets `arming.fail`."""
     fake = FakeArming()
     monkeypatch.setattr(mat_module, "async_at_dialogue", fake)
+    monkeypatch.setattr(mat_module, "ARM_INITIAL_DELAY", 0)
     return fake
 
 

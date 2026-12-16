@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 
 import pytest
 
@@ -82,6 +83,16 @@ async def test_connect_accepts_valid_login(server) -> None:
     client.close()
     await _until(lambda: not link.connected)
     assert rec.events[-1] == ("disconnected",)
+
+
+async def test_accepted_socket_enables_tcp_nodelay(server) -> None:
+    broker, link, _rec = server
+    client, _ = await _client(broker)
+    await _until(lambda: link.connected)
+    sock = link.session.writer.get_extra_info("socket")
+    assert sock is not None
+    assert sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY) != 0
+    client.close()
 
 
 @pytest.mark.parametrize(

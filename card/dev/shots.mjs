@@ -15,12 +15,19 @@ const themes = ["flat-light", "flat-dark", "glass-light", "glass-dark"];
 const jobs = [];
 for (const theme of themes) {
   for (const w of [390, 1000]) {
-    for (const state of ["heat", "off", "fast", "sleep", "offline", "cold"]) jobs.push({ theme, w, state });
+    for (const state of ["heat", "off", "fast", "sleep", "offline", "cold", "arming", "cooling"]) jobs.push({ theme, w, state });
     jobs.push({ theme, w, state: "heat", sheet: true });
   }
 }
 
-for (const theme of ["flat-light", "glass-dark"]) for (const state of ["heat", "offline"]) jobs.push({ theme, w: 390, state, text: 2 }, { theme, w: 390, state, text: 2, sheet: true });
+for (const theme of ["flat-light", "glass-dark"]) {
+  for (const w of [360, 520, 768]) {
+    for (const state of ["heat", "arming"]) jobs.push({ theme, w, state });
+  }
+  jobs.push({ theme, w: 390, state: "arming", sheet: true });
+  for (const state of ["heat", "arming", "offline"]) jobs.push({ theme, w: 390, state, text: 2 });
+  for (const state of ["heat", "offline"]) jobs.push({ theme, w: 390, state, text: 2, sheet: true });
+}
 
 const server = await serve(0);
 const base = `http://127.0.0.1:${server.address().port}/harness.html`;
@@ -56,7 +63,7 @@ let failures = 0;
 for (const job of jobs) {
   const name = `${job.theme}-${job.w}-${job.state}${job.sheet ? "-sheet" : ""}${job.text ? "-text200" : ""}`;
   if (filter && !name.includes(filter)) continue;
-  const page = await browser.newPage({ viewport: { width: Math.max(job.w + 32, 420), height: 900 }, deviceScaleFactor: 2 });
+  const page = await browser.newPage({ viewport: { width: Math.max(job.w, 360), height: 900 }, deviceScaleFactor: 2 });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") errors.push(m.text()); });

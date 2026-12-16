@@ -13,9 +13,9 @@ frame, §2.7 semantics), `ble-protocol.md`. Entity keys in `contract.md` must no
 | File | Role |
 |---|---|
 | `protocol.py` | Pure functions, no I/O: frame builders (`55AA..CC`), `parse_status` → `MatStatus`, clock-drift check, MAC/identity helpers, AT-line builders and reply matchers for provisioning. |
-| `broker.py` | The embedded MQTT server (`CatMatBroker`, `DeviceLink`, `_Session`). asyncio streams, MQTT 3.1.1 (and 3.1) subset: CONNECT/auth, PUBLISH QoS 0/1/2 inbound, QoS 1 outbound, SUBSCRIBE, PING, DISCONNECT, keep-alive timeout (×1.5), CONNECT timeout 10 s, packet-size and write-buffer limits. Not a general broker: only logins registered as `DeviceLink`s are accepted. |
+| `broker.py` | The embedded MQTT server (`CatMatBroker`, `DeviceLink`, `_Session`). asyncio streams (`TCP_NODELAY` on every accepted socket), MQTT 3.1.1 (and 3.1) subset: CONNECT/auth, PUBLISH QoS 0/1/2 inbound, QoS 1 outbound, SUBSCRIBE, PING, DISCONNECT, keep-alive timeout (×1.5), CONNECT timeout 10 s, packet-size and write-buffer limits. Not a general broker: only logins registered as `DeviceLink`s are accepted. |
 | `shared.py` | One broker per Home Assistant run, ref-counted by config entries and by running config flows. Port is global (`PortMismatchError`). Closed on last release and on HA stop. |
-| `mat.py` | `CatMatDevice`: per-entry runtime model. Holds the `DeviceLink`, latest status, optimistic overlay, command pipeline (serialised, 0.2 s apart), timers, clock sync. |
+| `mat.py` | `CatMatDevice`: per-entry runtime model. Holds the `DeviceLink`, latest status, optimistic overlay (with `0.8 s` stale-frame grace), command pipeline (serialised, `0.15 s` apart), silent un-arm self-heal, timers, clock sync. |
 | `provisioning.py` | BLE side of setup: connect via HA's Bluetooth stack (local adapters and proxies), run the AT dialogue, release the link in `finally`. |
 | `config_flow.py` | Discovery/pick → confirm → Wi-Fi → broker → progress → create entry; reconfigure. |
 | `entity.py` + platforms | `climate`, `switch`, `number`, `select`, `sensor`, `time`, `binary_sensor`, `button`. All push-based (`should_poll = False`), `translation_key` per `contract.md`. |
@@ -42,12 +42,21 @@ reaches the controller. Once armed, commands on **any** subscribed topic work (t
 so the topic shape is not what matters. (Live, 2026-12-15: armed → unit/temperature/on/off work; entry reload → the
 same frames are ignored; fresh `AT+MQTTUNSUB` + `AT+MQTTSUB` over Bluetooth → they work again.)
 
-So `CatMatDevice` arms the path after every connect (`on_connected`): a background task opens a
-Bluetooth link through HA's Bluetooth stack (proxies included), sends `AT+MQTTUNSUB=0,"<cmd topic>"` and
-`AT+MQTTSUB=0,"<cmd topic>",1,1000` (5 s reply window each), and releases the link (3 attempts, 30 s apart, 45 s cap each). Success sets the
-diagnostic `binary_sensor.<mat>_controls_ready` (on = armed and subscribed to the command topic); failure raises the Repair issue `commands_not_armed`. The Refresh
-button re-arms when not ready. A reconnect during an attempt starts a new one for the new session. Commands are still
-sent while not armed (they are simply ignored by the mat until then).
+So `CatMatDevice` arms the path after every connect (`on_connected`): after a `1.5 s` settle delay (so the mat
+finishes MQTT `CONNECT` + `SUBSCRIBE` first), a background task opens a Bluetooth link through HA's Bluetooth stack
+(proxies included), sends `AT+MQTTUNSUB=0,"<cmd topic>"` (returning as soon as `OK` or `ERROR` arrives) and
+`AT+MQTTSUB=0,"<cmd topic>",1,1000` (returning immediately on `+MQTTSUB:OK`, `+MQTTAUTOSUB:OK`, or `ALREADY SUBSCRIBE`,
+capped at `5 s` per line), and releases the link. Retries use a progressive schedule `(5, 10, 20, 30, 60)` s (6 total
+attempts spanning ~2 minutes, covering slow HA restarts where BLE proxies come online late; 45 s cap per attempt). The
+active arming task is cancelled cleanly on disconnect or unload so stale BLE attempts never linger. Success sets the
+diagnostic `binary_sensor.<mat>_controls_ready` (on = armed and subscribed to the command topic); failure raises the
+Repair issue `commands_not_armed`. The Refresh button re-arms when not ready. A reconnect during an attempt starts a new
+one for the new session. Commands are still sent while not armed (they are simply ignored by the mat until then).
+
+**Silent un-arm self-heal:** if a user sends a state-changing command while `commands_ready` is on and 2 consecutive
+post-command status frames (after the `0.8 s` stale-frame grace window) fail to reflect the change, the integration logs
+a warning, sets `controls_ready` off, and triggers a fresh Bluetooth arming attempt (rate-limited to at most once every
+60 s). It **never** re-sends the user's command automatically.
 
 Entries created by 0.1.x (minor version 1) are migrated to the vendor-shaped topics on load (`async_migrate_entry`);
 arming then subscribes the mat to the new topic over Bluetooth. If the mat connects but never subscribes to the
@@ -87,9 +96,15 @@ command topic within 30 s, the Repair issue `not_subscribed` appears (fix: Refre
 - Every status frame (24 bytes, `AA 55 01 …`) replaces the state. Disconnect → state cleared, all entities
   `unavailable` (the `connected` binary sensor goes `off`, never unavailable). No `RestoreEntity`: stale values are
   never shown.
-- Commands: serialised under a lock, at least 0.2 s apart (the gap is enforced before sending, so a lone command has no
-  added latency). The new value is shown optimistically for ≤ 3 s; if the mat sends no status within 1.5 s, a query is
-  sent. Whatever arrives next is the truth.
+- Commands: serialised under a lock, at least `0.15 s` apart (the gap is enforced before sending, so a lone command has
+  no added latency). The new value is shown optimistically for ≤ 3 s; if the mat sends no matching status within `0.5 s`,
+  a query is sent. An already-in-flight periodic status frame arriving within `0.8 s` that does not yet reflect the
+  command keeps the optimistic command fields alive while refreshing non-command fields (measured temperature, timer
+  countdown, clock), eliminating UI flicker. Any matching status frame (or any frame after `0.8 s`) clears the overlay
+  immediately.
+- Climate `hvac_action` is `off` when paused, `heating` when running with `measured_c < target_c`, and `idle` when
+  running at or above target (`measured_c >= target_c`). The `timer` number clamps `< 1 h` remaining (`0 h 1 min`–`0 h
+  59 min`) to `1` so it stays within its `1..23 h` range.
 - Schedule and sleep-stage edits re-send the other fields as the mat last reported them (the mat takes one frame for
   all of them). They need a known status (`status_unknown` error otherwise).
 - Clock: when a status frame's clock differs from HA's local time by more than 120 s (compared modulo 12 h like the vendor
@@ -148,7 +163,7 @@ heating off, display °C, clock 00:00. No internet attempts from the mat (router
 
 1. Status payload is the raw 24 bytes, trailer `BB` (live). Commands end in `CC`. No checksum.
 2. The mat pushes status every ~6 s regardless; the post-command query only speeds up confirmation.
-3. A 0.2 s gap between frames is safe for the mat. [ASSUMPTION, no problem seen]
+3. A 0.15 s gap between frames is safe for the mat. [ASSUMPTION, no problem seen]
 4. The module follows ESP-AT escaping (`\"`, `\,`, `\\`) in AT strings. [ASSUMPTION: the live SSID needed none]
 5. A whole AT line per BLE write is accepted (live). The module echoes each command before its reply.
 6. The reply to `AT+CIPSTAMAC?` is `+CIPSTAMAC:"xx:xx:xx:xx:xx:xx"` (live).

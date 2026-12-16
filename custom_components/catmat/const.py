@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "catmat"
-VERSION = "0.2.2"
+VERSION = "0.3.0"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -48,14 +48,17 @@ MAX_HOURS = 23
 
 # Runtime timing (seconds)
 OPTIMISTIC_WINDOW = 3.0
-QUERY_AFTER_COMMAND = 1.5
-ARM_ATTEMPTS = 3  # Bluetooth re-subscribe attempts after each (re)connect
-ARM_RETRY = 30  # s between attempts
+OPTIMISTIC_STALE_GRACE = 0.8  # ignore non-matching in-flight status frames right after a command
+QUERY_AFTER_COMMAND = 0.5
+ARM_INITIAL_DELAY = 1.5  # settle delay after MQTT connect so CONNECT + SUBSCRIBE finish before BLE opens
+ARM_RETRY_DELAYS = (5, 10, 20, 30, 60)  # progressive backoff between Bluetooth arming attempts (6 attempts total)
 ARM_TIMEOUT = 45  # s per attempt (connect + two AT lines)
-ARM_WAIT = 5.0  # s to collect each AT reply (live: the module sometimes needs more than 3 s)
+ARM_WAIT = 5.0  # max s to wait for each AT reply (returns immediately once the expected reply arrives)
+ARM_REARM_COOLDOWN = 60.0  # minimum s between automatic re-arms triggered by unconfirmed commands
+UNCONFIRMED_STATUS_LIMIT = 2  # consecutive post-command status frames without confirmation before re-arming
 SUBSCRIBE_GRACE = 30  # s after connect before a missing command-topic subscription raises a repair issue
 INITIAL_QUERY_RETRY = 5.0
-COMMAND_GAP = 0.2
+COMMAND_GAP = 0.15
 CLOCK_SYNC_TOLERANCE = 120  # seconds, like the vendor app
 CLOCK_SYNC_MIN_INTERVAL = 600.0
 
