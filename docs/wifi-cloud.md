@@ -17,9 +17,9 @@ Conventions
 
 - Wi-Fi module: **ESP32-C2**, Espressif ESP-AT vendor build `Bin version:1.0.2(esp32c2)`, IDF v5.3.2, compiled
   2026-09-11 (`AT+GMR` over Bluetooth). Bluetooth AT works while the mat is on Wi-Fi.
-- **Command topic must have the vendor shape** `device/<BLE name><mac with colons>/command`. With `catmat/<mac>/command`
-  the module subscribed and sent PUBACK for every command, yet nothing reached the heater controller. The same frames on
-  the vendor-shaped topic act at once. Probably the module firmware forwards only that topic shape to the controller UART.
+- **Commands reach the heater only after an `AT+MQTTSUB` over Bluetooth in the current MQTT session.** Subscriptions the
+  module restores by itself after a reconnect are acknowledged (PUBACK) but not forwarded to the controller. Once armed,
+  any subscribed topic works. (An earlier note here blamed the topic shape; a fresh subscription explained that test.)
 - The mat **pushes a 24-byte status frame every ~6.03 s** by itself (trailer `BB`), not only on query.
 - Temperature commands take **any integer °C 27–55** (29, 31, 33 tested), not just the controller's 12 button levels.
 - `55AA010000CC` / `55AA010100CC` switch heating off / on (controller confirmed). `55AA0300`/`0301` set °C/°F.

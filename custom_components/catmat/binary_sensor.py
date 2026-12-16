@@ -17,7 +17,7 @@ PARALLEL_UPDATES = 0
 async def async_setup_entry(
     hass: HomeAssistant, entry: CatMatConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    async_add_entities([CatMatConnected(entry.runtime_data)])
+    async_add_entities([CatMatConnected(entry.runtime_data), CatMatControlsReady(entry.runtime_data)])
 
 
 class CatMatConnected(CatMatEntity, BinarySensorEntity):
@@ -34,3 +34,16 @@ class CatMatConnected(CatMatEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         return self._device.connected
+
+
+class CatMatControlsReady(CatMatEntity, BinarySensorEntity):
+    """The mat's Wi-Fi module forwards commands to the heater (armed over Bluetooth this session)."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, device: CatMatDevice) -> None:
+        super().__init__(device, "controls_ready")
+
+    @property
+    def is_on(self) -> bool:
+        return self._device.commands_ready and self._device.link.ready

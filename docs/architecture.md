@@ -27,18 +27,31 @@ frame, §2.7 semantics), `ble-protocol.md`. Entity keys in `contract.md` must no
 ## How the mat's identity works
 
 Each mat gets its **own MQTT login**, created at setup: client id and username `catmat_<wifi-mac-12hex>`, a random
-password (`secrets.token_urlsafe(18)`, stored in the entry, never logged), and **vendor-shaped topics**
+password (`secrets.token_urlsafe(18)`, stored in the entry, never logged), and the vendor app's topic shape
 `device/<BLE name><mac with colons>/command` (HA → mat) and `.../status` (mat → HA), e.g.
-`device/SK-PetPad-01b8:7b:4d:b8:2c:14/command`. The shape is required: on module firmware 1.0.2 the mat subscribed to
-and acknowledged commands on `catmat/<mac>/command`, but none reached the heater controller; the same frames on the
-vendor-shaped topic work (live, 2026-12-15). The mat's Wi-Fi MAC comes from `AT+CIPSTAMAC?`, the first thing asked.
+`device/SK-PetPad-01b8:7b:4d:b8:2c:14/command`. The mat's Wi-Fi MAC comes from `AT+CIPSTAMAC?`, the first thing asked.
 The Wi-Fi SSID and password are only sent to the mat; they are **not** stored in the config entry (the flow keeps
 them in memory until it ends).
 
-Entries created by 0.1.x (minor version 1) are migrated to the new topics on load (`async_migrate_entry`). Such a mat
-is still subscribed to the old topic only, so it gets a **Repair issue** ("not listening for commands") 30 s after it
-connects without subscribing to the command topic; Reconfigure (or `catmat.send_at` with
-`AT+MQTTSUB=0,"<new topic>",1,1000`) fixes it. The issue clears when the subscription appears.
+### Arming the command path (the key live finding)
+
+The mat's Wi-Fi module (ESP32-C2, AT firmware 1.0.2) passes MQTT commands on to the heater controller **only after an
+`AT+MQTTSUB` sent over Bluetooth during the current MQTT session**. After any reconnect (HA restart, entry reload, mat
+power cut, Wi-Fi blip) the module re-subscribes by itself and keeps acknowledging (PUBACK) every command, but none
+reaches the controller. Once armed, commands on **any** subscribed topic work (the old `catmat/<mac>/command` too),
+so the topic shape is not what matters. (Live, 2026-12-15: armed → unit/temperature/on/off work; entry reload → the
+same frames are ignored; fresh `AT+MQTTUNSUB` + `AT+MQTTSUB` over Bluetooth → they work again.)
+
+So `CatMatDevice` arms the path after every connect (`on_connected`): a background task opens a
+Bluetooth link through HA's Bluetooth stack (proxies included), sends `AT+MQTTUNSUB=0,"<cmd topic>"` and
+`AT+MQTTSUB=0,"<cmd topic>",1,1000`, and releases the link (3 attempts, 30 s apart, 45 s cap each). Success sets the
+diagnostic `binary_sensor.<mat>_controls_ready` (on = armed and subscribed to the command topic); failure raises the Repair issue `commands_not_armed`. The Refresh
+button re-arms when not ready. A reconnect during an attempt starts a new one for the new session. Commands are still
+sent while not armed (they are simply ignored by the mat until then).
+
+Entries created by 0.1.x (minor version 1) are migrated to the vendor-shaped topics on load (`async_migrate_entry`);
+arming then subscribes the mat to the new topic over Bluetooth. If the mat connects but never subscribes to the
+command topic within 30 s, the Repair issue `not_subscribed` appears (fix: Refresh, or Reconfigure).
 
 ## Setup flow (what happens when you add a mat)
 
@@ -127,8 +140,9 @@ cleaned up, redaction, card registration call, 0.1 → 0.2 entry migration, the 
 **Verified live on Nitin's mat (2026-12-15, module `AT+GMR`: ESP32-C2, bin 1.0.2, IDF 5.3.2, built 2026-09-11):**
 Bluetooth setup end to end (Wi-Fi `BEAST_ROUTER`, broker 192.168.1.146:18884, own login), status frames, the mat's
 6 s push, MAC reply format `+CIPSTAMAC:"b8:7b:4d:b8:2c:14"`, plain-TCP local broker, QoS 1 PUBACKs, and on the
-vendor-shaped topic: temperature (any integer 27–55 °C is taken, e.g. 29, 31, 33), off and on (`55AA0100`/`0101`,
-confirmed on the controller), display unit. No internet attempts from the mat (router flow log).
+armed command path: temperature (any integer 27–55 °C is taken, e.g. 29, 31, 33), off and on (`55AA0100`/`0101`,
+confirmed on the controller), display unit, clock sync. Mat power cut: reconnects by itself in ~15 s, starts with
+heating off, display °C, clock 00:00. No internet attempts from the mat (router flow log).
 
 ## Protocol facts and remaining assumptions
 
@@ -138,17 +152,17 @@ confirmed on the controller), display unit. No internet attempts from the mat (r
 4. The module follows ESP-AT escaping (`\"`, `\,`, `\\`) in AT strings. [ASSUMPTION: the live SSID needed none]
 5. A whole AT line per BLE write is accepted (live). The module echoes each command before its reply.
 6. The reply to `AT+CIPSTAMAC?` is `+CIPSTAMAC:"xx:xx:xx:xx:xx:xx"` (live).
-7. The module accepts a non-vendor broker, plain TCP, our client id and username (live). **Command topic must be
-   vendor-shaped** (live); the status topic is whatever `AT+MQTTPUBSET` set.
-8. Clean-session behaviour: after an HA restart the mat re-subscribes by itself (live). Whether a subscription added
-   with `AT+MQTTSUB` survives a mat power cycle is not yet tested.
+7. The module accepts a non-vendor broker, plain TCP, our client id and username (live). Commands reach the heater
+   only after Bluetooth arming in the current session (see above); the status topic is whatever `AT+MQTTPUBSET` set.
+8. Clean-session behaviour: after an HA restart or power cut the mat reconnects within ~15 s and re-subscribes every
+   topic it was given (`clean=True`, keepalive 120 s), but those restored subscriptions are not armed (live).
 9. Status bytes 9/10 are the **remaining** auto-off time, hours and minutes, counting down each minute (live).
 10. Unit byte: `00` = °C, `01` = °F (live). Temperatures in the status frame are integer °C either way (live: `0x30`
     = 48 °C shown as 118 °F on the controller).
 11. A bare `OK` is not accepted for the subscribe step; a SUBSCRIBE seen by the broker counts instead.
 12. Provisioning refuses an empty Wi-Fi password, like the vendor app.
 13. Sleep-stage range 27–54 °C, target range 27–55 °C (any integer accepted, live for target).
-14. Clock: status bytes 11/12 stayed `00:00` and a `55AA10hhmmCC` sync sent on the wrong topic had no effect; whether
-    the mat keeps time once the sync arrives on the right topic is not yet observed.
+14. Clock: the mat's clock (bytes 11/12) resets to `00:00` on power-up; a `55AA10hhmmCC` sync while armed sets it and
+    it then keeps time (live).
 15. The controller's own +/- buttons step through 12 levels (82, 86, 91, 95, 100, 104, 109, 113, 118, 122, 127,
     131 °F); its display shows the **measured** temperature, which flaps by a degree or two.

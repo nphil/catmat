@@ -119,10 +119,9 @@ async def _async_register_card(hass: HomeAssistant) -> None:
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: CatMatConfigEntry) -> bool:
-    """1.1 -> 1.2: vendor-shaped topics (`device/<BLE name><mac>/...`); the mat ignores commands on others.
+    """1.1 -> 1.2: vendor-shaped topics (`device/<BLE name><mac>/...`).
 
-    A mat set up on 1.1 is still subscribed to the old topic only: run Reconfigure once (or send the
-    `AT+MQTTSUB` line for the new topic with `catmat.send_at`) so it also subscribes to the new one.
+    The mat is subscribed to the new topic over Bluetooth by the arming step after it connects.
     """
     if entry.version != 1:
         return False

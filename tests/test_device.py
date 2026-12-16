@@ -46,6 +46,7 @@ ALL_ENTITIES = {
     "select.mat_schedule_repeat",
     "select.mat_display_unit",
     "binary_sensor.mat_connected",
+    "binary_sensor.mat_controls_ready",
     "button.mat_refresh",
 }
 
@@ -88,7 +89,7 @@ async def test_translation_keys_are_what_the_card_looks_up(hass, entry) -> None:
     assert keys == {
         "mat", "fast_heat", "sleep_mode", "schedule", "timer", "timer_remaining", "schedule_start",
         "schedule_duration", "schedule_repeat", "sleep_stage_1", "sleep_stage_2", "sleep_stage_3",
-        "sleep_stage_4", "display_unit", "connected", "refresh",
+        "sleep_stage_4", "display_unit", "connected", "controls_ready", "refresh",
     }  # fmt: skip
 
 
@@ -160,6 +161,37 @@ async def test_entry_from_0_1_moves_to_vendor_shaped_topics(hass, socket_enabled
     assert old.data["command_topic"] == "device/SK-PetPad-01b8:7b:4d:b8:2c:14/command"
     assert old.data["status_topic"] == "device/SK-PetPad-01b8:7b:4d:b8:2c:14/status"
     await hass.config_entries.async_unload(old.entry_id)
+
+
+async def test_each_connect_arms_the_command_path_over_bluetooth(hass, entry, mat, arming) -> None:
+    await bring_online(hass, entry, mat)
+    await until(lambda: entry.runtime_data.commands_ready)
+    topic = '"device/SK-PetPad-01b8:7b:4d:b8:2c:14/command"'
+    assert arming.calls == [[f"AT+MQTTUNSUB=0,{topic}", f"AT+MQTTSUB=0,{topic},1,1000"]]
+    await hass.async_block_till_done()
+    assert hass.states.get("binary_sensor.mat_controls_ready").state == STATE_ON
+    # a reconnect loses the armed state and arms again
+    await mat.go_offline()
+    await until(lambda: not entry.runtime_data.connected)
+    assert not entry.runtime_data.commands_ready
+    again = FakeMat(MAC, "pw")
+    await bring_online(hass, entry, again)
+    await until(lambda: len(arming.calls) == 2 and entry.runtime_data.commands_ready)
+    await again.go_offline()
+
+
+async def test_arming_failure_raises_a_repair_issue_and_refresh_retries(hass, entry, mat, arming, monkeypatch) -> None:
+    monkeypatch.setattr(mat_module, "ARM_RETRY", 0)
+    arming.fail = True
+    await bring_online(hass, entry, mat)
+    issue_id = f"commands_not_armed_{entry.entry_id}"
+    await until(lambda: ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None)
+    assert len(arming.calls) == mat_module.ARM_ATTEMPTS
+    assert not entry.runtime_data.commands_ready
+    arming.fail = False
+    await _call(hass, "button", "press", entity_id="button.mat_refresh")
+    await until(lambda: entry.runtime_data.commands_ready)
+    assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None
 
 
 async def test_going_offline_makes_everything_unavailable(hass, entry, mat) -> None:

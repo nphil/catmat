@@ -19,12 +19,16 @@ Both sides MUST keep these keys stable. All entities use `has_entity_name = True
 | number | `sleep_stage_1`…`sleep_stage_4` | Sleep-mode stage temperatures (`55AA11`) | 27–54 °C | config |
 | select | `display_unit` | unit shown on the mat's own controller (`55AA03`) | `celsius`, `fahrenheit` | config |
 | binary_sensor | `connected` | mat's MQTT session to HA is open | connectivity | diagnostic |
+| binary_sensor | `controls_ready` | commands reach the heater: the Wi-Fi module was armed over Bluetooth after the current connect | on/off | diagnostic |
 | button | `refresh` | ask the mat for fresh status (`55AA07`) | — | diagnostic |
 
 State rules the card relies on
 - Every entity is `unavailable` while the mat is not connected. Never show stale values as live: when `connected` is off,
   the card shows an offline state and disables controls.
 - Commands update state optimistically for at most 3 s; the mat's next status frame is the truth.
+- `controls_ready` off while `connected` is on means commands are not reaching the heater yet (arming over
+  Bluetooth runs automatically within seconds of each reconnect). The card may show a quiet "Getting controls
+  ready" hint then; it must not hide live status.
 - `climate.hvac_action` is `heating` when on, `off` when paused (the mat reports no separate "element energised" bit).
 
 Card config
