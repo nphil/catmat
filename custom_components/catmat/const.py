@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "catmat"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,

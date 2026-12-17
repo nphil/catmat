@@ -1,8 +1,8 @@
 import { LitElement, html, nothing, type PropertyValues, type TemplateResult } from "lit";
-import { InViewController, showToast } from "lucent-ha";
+import { fireHaptic, InViewController, showToast } from "lucent-ha";
 import { renderArt } from "./art.ts";
 import { refreshMat, sendCommand, withLocal, type Field, type Store, type Value } from "./commands.ts";
-import "./dial.ts";
+import { mdiChevronRight, mdiThermometer } from "@mdi/js";
 import * as icon from "./icons.ts";
 import {
   MAX_C, MIN_C, STAGE_MAX_C, TIMER_MAX_H, TIMER_MIN_H, clampC, cToUnit, controllerUnit, discover, formatDuration, formatTemp, heatFraction,
@@ -62,11 +62,12 @@ export class CatmatCard extends LitElement {
 
   setConfig(config: CatmatConfig): void {
     if (!config || typeof config !== "object") throw new Error("Invalid configuration");
+    if (this._config?.entity !== config.entity) this._discardPending();
     this._config = { ...config };
   }
 
   getCardSize(): number {
-    return 6;
+    return 10;
   }
 
   getGridOptions() {
@@ -75,9 +76,7 @@ export class CatmatCard extends LitElement {
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
-    this._stopHold();
-    for (const timer of this._timers.values()) clearTimeout(timer);
-    this._timers.clear();
+    this._discardPending();
     clearTimeout(this._redraw);
   }
 
@@ -105,20 +104,29 @@ export class CatmatCard extends LitElement {
 
   // ---- changing the mat ----
 
-  /** Shows the value now; sends it after `delay` ms of no further change (a dial drag becomes one call). */
+  /** Step buttons coalesce repeats; the dial itself previews drags until release. */
   private _set(field: Field, value: Value, delay = 0): void {
+    if (field === "power" && !value) {
+      this._stopHold();
+      clearTimeout(this._timers.get("targetC"));
+      this._timers.delete("targetC");
+      this._store.drop("targetC");
+    }
     this._store.edit(field, value);
+    if (field === "power" || field === "fast" || field === "sleep" || field === "schedule") fireHaptic("light");
     clearTimeout(this._timers.get(field));
     if (delay === 0) this._commit(field, value);
     else this._timers.set(field, setTimeout(() => this._commit(field, value), delay));
     this.requestUpdate();
   }
 
-  /** Immediately sends a pending debounced change (e.g. when a dial drag or key is released). */
-  private _flush(field: Field, value: Value): void {
-    if (!this._timers.has(field)) return;
-    clearTimeout(this._timers.get(field));
-    this._commit(field, value);
+  private _discardPending(): void {
+    this._stopHold();
+    for (const [field, timer] of this._timers) {
+      clearTimeout(timer);
+      this._store.drop(field);
+    }
+    this._timers.clear();
   }
 
   private _commit(field: Field, value: Value): void {
@@ -145,20 +153,33 @@ export class CatmatCard extends LitElement {
   private _holdDelay?: ReturnType<typeof setTimeout>;
   private _holdRepeat?: ReturnType<typeof setInterval>;
 
-  /** Press and hold repeats: one step on press, then after 350 ms a step every 100 ms. A keyboard click steps once. */
+  private _tapStep?: () => boolean;
+
+  /** On touch, wait for lift or a sustained hold. A swipe that starts on a stepper must still scroll. */
   private _startHold = (step: () => boolean) => (event: PointerEvent): void => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (!event.isPrimary || event.button !== 0) return;
     this._stopHold();
-    if (!step()) return;
+    if (event.pointerType === "touch") this._tapStep = step;
+    else if (step()) fireHaptic("light");
+    else return;
     this._holdDelay = setTimeout(() => {
+      this._tapStep = undefined;
       if (!step()) return;
+      fireHaptic("light");
       this._holdRepeat = setInterval(() => {
         if (!step()) this._stopHold();
+        else fireHaptic("light");
       }, 100);
     }, HOLD_DELAY_MS);
   };
 
+  private _endHold = (): void => {
+    if (this._tapStep?.()) fireHaptic("light");
+    this._stopHold();
+  };
+
   private _stopHold = (): void => {
+    this._tapStep = undefined;
     clearTimeout(this._holdDelay);
     clearInterval(this._holdRepeat);
   };
@@ -216,7 +237,9 @@ export class CatmatCard extends LitElement {
     if (!config?.entity || !roles) return this._message(config?.entity ? "This isn't a CatMat mat. Pick the climate entity of your mat." : "Pick your mat in the card settings.");
 
     const unit = tempUnit(this.hass);
-    const view = withLocal(readView(this.hass, roles), this._store);
+    const actual = readView(this.hass, roles);
+    if (!actual.online || actual.controlsReady === false) this._discardPending();
+    const view = withLocal(actual, this._store);
     this._lastTarget = view.targetC;
     this._lastTimer = view.timerH;
     const mode = modeOf(view);
@@ -230,30 +253,37 @@ export class CatmatCard extends LitElement {
     this._canControl = canControl;
     const controller = controllerUnit(view, unit);
     const hours = view.remainingMin !== null ? Math.max(1, Math.ceil(view.remainingMin / 60)) : view.timerH;
-    const art = renderArt({
-      mode,
-      energy: this._energy(view, mode),
-      tempText: online && view.power && view.targetC !== null ? String(cToUnit(view.targetC, controller)) : "",
-      timeText: online && view.power ? (hours !== null ? String(hours) : "--") : "",
-      uid: this._uid,
-    });
+    const art = config.image?.startsWith("data:image/webp;base64,")
+      ? html`<img class="picture" src=${config.image} alt="" draggable="false" style=${`object-fit:${config.image_fit === "cover" ? "cover" : "contain"}`}>`
+      : renderArt({
+          mode,
+          energy: this._energy(view, mode),
+          tempText: online && view.power && view.targetC !== null ? String(cToUnit(view.targetC, controller)) : "",
+          timeText: online && view.power ? (hours !== null ? String(hours) : "--") : "",
+          uid: this._uid,
+        });
     const status = STATUS[statusKind];
-    const adjustable = canControl && view.power === true;
+    const adjustable = canControl && view.power === true && view.targetC !== null;
     this._adjustable = adjustable;
-    if (!canControl) this._stopHold();
-    const caption = !online ? "Offline" : !view.power ? "Off" : view.measuredC !== null ? `Now ${formatTemp(view.measuredC, unit)}` : "";
-    const showNotice = !online || arming;
+    const schedule = view.schedule === false ? "Schedule off" : view.scheduleStart
+      ? `${view.scheduleRepeat === "daily" ? "Every day" : view.scheduleRepeat === "once" ? "Once" : "Scheduled"} at ${view.scheduleStart}`
+      : "Schedule on";
     const showTimer = view.has.timer && online && view.timerH !== null;
 
     return html`<ha-card>
       <catmat-lu-root mode="card" data-scheme=${dark ? "dark" : "light"}>
-        <div class=${`card${showNotice ? " has-notice" : ""}${showTimer ? " has-timer" : ""}`} data-mode=${mode} data-status=${statusKind} ?data-paused=${!this._inView.visible}>
+        <div class="card" data-mode=${mode} data-status=${statusKind} ?data-heating=${actual.heating === true && !!view.power} ?data-paused=${!this._inView.visible}>
           <header class="head">
             <div class="titles">
               <h2 class="name">${name}</h2>
-              <p class=${`status${status.active ? " active" : ""}`} role="status"><svg class=${`glyph${status.active ? " live" : ""}`} viewBox="0 0 24 24" aria-hidden="true"><path d=${status.glyph}></path></svg>
-                <span>${status.text}</span>${waiting ? html`<span class="sending" title="Sending to the mat"><span class="visually-hidden">Sending to the mat</span></span>` : nothing}</p>
+              <div class="summary">
+                <span class="status" role="status"><svg class=${`glyph${status.active ? " live" : ""}`} viewBox="0 0 24 24" aria-hidden="true"><path d=${status.glyph}></path></svg>${status.text}</span>
+                ${view.measuredC !== null ? html`<span class="current"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${mdiThermometer}></path></svg>Now ${formatTemp(view.measuredC, unit)}</span>` : nothing}
+                ${waiting ? html`<span class="sending" role="status" title="Sending to the mat"><span class="visually-hidden">Sending to the mat</span></span>` : nothing}
+              </div>
             </div>
+            <catmat-lu-button class="power" kind=${view.power ? "primary" : "secondary"} icon-only icon=${icon.power} label=${view.power ? "Turn off" : "Turn on"}
+              ?disabled=${!canControl || view.power === null} @click=${() => this._set("power", !view.power)}></catmat-lu-button>
             <catmat-lu-button class="gear" kind="quiet" icon-only icon=${icon.cog} label="Mat settings" @click=${() => (this._sheet = true)}></catmat-lu-button>
           </header>
 
@@ -265,22 +295,22 @@ export class CatmatCard extends LitElement {
               ${view.has.refresh ? html`<catmat-lu-button class="retry" kind="secondary" label="Retry" @click=${() => this._press()}></catmat-lu-button>` : nothing}
             </div>` : nothing}
 
-          <div class="art" aria-hidden="true">${art}</div>
+          <div class="body">
 
           <catmat-dial class="dial" .value=${view.targetC} .measured=${view.measuredC} .unit=${unit} .power=${view.power === true}
-              .disabled=${!adjustable} .pending=${waiting} caption=${caption}
-              @catmat-dial-change=${(event: CustomEvent<{ value: number }>) => this._set("targetC", event.detail.value, COMMIT_DELAY_MS)}
-              @catmat-dial-commit=${(event: CustomEvent<{ value: number }>) => this._flush("targetC", event.detail.value)}>
+              .disabled=${!adjustable}
+              @catmat-dial-change=${(event: CustomEvent<{ value: number; immediate: boolean }>) =>
+                this._set("targetC", event.detail.value, event.detail.immediate ? 0 : COMMIT_DELAY_MS)}>
+            <div slot="art" class="art" aria-hidden="true">${art}</div>
             <div slot="controls" class="dial-controls">
               <catmat-lu-button kind="secondary" icon-only icon=${icon.minus} label="Lower temperature" ?disabled=${!adjustable || (view.targetC ?? MIN_C) <= MIN_C}
-                @pointerdown=${this._startHold(() => this._nudgeTarget(-1))} @pointerup=${this._stopHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold} @click=${this._keyStep(() => this._nudgeTarget(-1))}></catmat-lu-button>
-              <catmat-lu-button class="power" kind=${view.power ? "primary" : "secondary"} icon-only icon=${icon.power} label=${view.power ? "Turn off" : "Turn on"} aria-pressed=${view.power ? "true" : "false"}
-                ?disabled=${!canControl} @click=${() => this._set("power", !view.power)}></catmat-lu-button>
+                @pointerdown=${this._startHold(() => this._nudgeTarget(-1))} @pointerup=${this._endHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold} @click=${this._keyStep(() => this._nudgeTarget(-1))}></catmat-lu-button>
               <catmat-lu-button kind="secondary" icon-only icon=${icon.plus} label="Raise temperature" ?disabled=${!adjustable || (view.targetC ?? MAX_C) >= MAX_C}
-                @pointerdown=${this._startHold(() => this._nudgeTarget(1))} @pointerup=${this._stopHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold} @click=${this._keyStep(() => this._nudgeTarget(1))}></catmat-lu-button>
+                @pointerdown=${this._startHold(() => this._nudgeTarget(1))} @pointerup=${this._endHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold} @click=${this._keyStep(() => this._nudgeTarget(1))}></catmat-lu-button>
             </div>
           </catmat-dial>
 
+          <div class="actions">
           ${view.has.fast_heat || view.has.sleep_mode ? html`<div class="modes">
             ${view.has.fast_heat ? this._tile("Fast heat", icon.flash, view.fast, !canControl, (on) => this._set("fast", on)) : nothing}
             ${view.has.sleep_mode ? this._tile("Sleep", icon.moon, view.sleep, !canControl, (on) => this._set("sleep", on)) : nothing}
@@ -288,25 +318,34 @@ export class CatmatCard extends LitElement {
 
           ${showTimer ? html`<div class=${`timer${!canControl ? " disabled" : ""}`}>
             <div class="timer-head">
-              <span class="timer-label" id=${`${this._uid}-timer-label`}>Auto-off</span>
-              ${view.remainingMin !== null && view.power ? html`<span class="left"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${icon.timer}></path></svg><span>${formatDuration(view.remainingMin)} left</span></span>` : nothing}
+              <div class="timer-title"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${icon.timer}></path></svg>
+                <span id=${`${this._uid}-timer-label`}>Auto-off</span></div>
+              ${view.remainingMin !== null && view.power ? html`<span class="left">${formatDuration(view.remainingMin)} left</span>` : nothing}
             </div>
             <div class="timer-control">
-              <catmat-lu-button kind="secondary" icon-only icon=${icon.minus} label="Shorter Auto-off"
+              <catmat-lu-button kind="quiet" icon-only icon=${icon.minus} label="Shorter Auto-off"
                 ?disabled=${!canControl || (view.timerH ?? TIMER_MIN_H) <= TIMER_MIN_H}
-                @pointerdown=${this._startHold(() => this._nudgeTimer(-1))} @pointerup=${this._stopHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold}
+                @pointerdown=${this._startHold(() => this._nudgeTimer(-1))} @pointerup=${this._endHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold}
                 @click=${this._keyStep(() => this._nudgeTimer(-1))}></catmat-lu-button>
               <div class="timer-value" role="spinbutton" tabindex=${canControl ? 0 : nothing}
                 aria-labelledby=${`${this._uid}-timer-label`} aria-valuenow=${view.timerH!} aria-valuemin=${TIMER_MIN_H} aria-valuemax=${TIMER_MAX_H}
                 aria-valuetext=${`${view.timerH} h`} aria-disabled=${!canControl ? "true" : nothing} @keydown=${this._timerKey}>
                 <span class="timer-num">${view.timerH}</span><span class="timer-unit">h</span>
               </div>
-              <catmat-lu-button kind="secondary" icon-only icon=${icon.plus} label="Longer Auto-off"
+              <catmat-lu-button kind="quiet" icon-only icon=${icon.plus} label="Longer Auto-off"
                 ?disabled=${!canControl || (view.timerH ?? TIMER_MAX_H) >= TIMER_MAX_H}
-                @pointerdown=${this._startHold(() => this._nudgeTimer(1))} @pointerup=${this._stopHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold}
+                @pointerdown=${this._startHold(() => this._nudgeTimer(1))} @pointerup=${this._endHold} @pointercancel=${this._stopHold} @pointerleave=${this._stopHold}
                 @click=${this._keyStep(() => this._nudgeTimer(1))}></catmat-lu-button>
             </div>
           </div>` : nothing}
+
+          ${view.schedule !== null ? html`<button class="schedule" type="button" @click=${() => (this._sheet = true)} aria-haspopup="dialog">
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${icon.calendar}></path></svg>
+            <span>${schedule}</span>
+            <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d=${mdiChevronRight}></path></svg>
+          </button>` : nothing}
+          </div>
+          </div>
         </div>
 
         <catmat-lu-sheet .open=${this._sheet} .history=${false} heading="Mat settings" @lu-close=${() => (this._sheet = false)}>

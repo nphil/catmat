@@ -1,13 +1,11 @@
 /** Screenshots the card across themes, widths and states into card/shots/ (git-ignored): node dev/shots.mjs [filter].
- * Also prints layout checks: horizontal overflow and overlapping text. Uses the headless Chromium shell that Playwright installed. */
+ * Also prints layout checks: horizontal overflow and overlapping text. Uses the headless Chromium shell that Playwright installed,
+ * or the shared preview tab of the browser at CATMAT_CDP (see browser.mjs). */
 import { mkdirSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
-import { serve } from "./serve.mjs";
+import { connect } from "./browser.mjs";
 
-const EXE = process.env.CHROME ?? join(homedir(), ".cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell");
-const OUT = new URL("../shots/", import.meta.url).pathname;
+const OUT = process.env.CATMAT_SHOTS ?? new URL("../shots/", import.meta.url).pathname;
 mkdirSync(OUT, { recursive: true });
 const filter = process.argv[2] ?? "";
 
@@ -27,11 +25,12 @@ for (const theme of ["flat-light", "glass-dark"]) {
   jobs.push({ theme, w: 390, state: "arming", sheet: true });
   for (const state of ["heat", "arming", "offline"]) jobs.push({ theme, w: 390, state, text: 2 });
   for (const state of ["heat", "offline"]) jobs.push({ theme, w: 390, state, text: 2, sheet: true });
+  // Narrowest supported width: normal and 200 % text.
+  for (const state of ["heat", "arming", "offline"]) jobs.push({ theme, w: 320, state });
+  for (const state of ["heat", "arming", "offline"]) jobs.push({ theme, w: 320, state, text: 2 });
 }
 
-const server = await serve(0);
-const base = `http://127.0.0.1:${server.address().port}/harness.html`;
-const browser = await chromium.launch({ executablePath: EXE, args: ["--no-sandbox"] });
+const env = await connect();
 
 const OVERLAP = (onlySheet) => {
   // Every text run in the card (through shadow roots) against every other: none may overlap.
@@ -63,12 +62,8 @@ let failures = 0;
 for (const job of jobs) {
   const name = `${job.theme}-${job.w}-${job.state}${job.sheet ? "-sheet" : ""}${job.text ? "-text200" : ""}`;
   if (filter && !name.includes(filter)) continue;
-  const page = await browser.newPage({ viewport: { width: Math.max(job.w, 360), height: 900 }, deviceScaleFactor: 2 });
   const errors = [];
-  page.on("pageerror", (e) => errors.push(String(e)));
-  page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") errors.push(m.text()); });
-  await page.goto(`${base}?theme=${job.theme}&state=${job.state}&w=${job.w}${job.text ? "&text=2" : ""}`);
-  await page.waitForFunction("window.__ready === true");
+  const page = await env.open(`theme=${job.theme}&state=${job.state}&w=${job.w}${job.text ? "&text=2" : ""}`, { viewport: { width: job.w, height: 900 }, dsf: 2, onError: (t) => errors.push(t) });
   await page.waitForTimeout(500);
   if (job.sheet) {
     await page.evaluate(() => window.__card.shadowRoot.querySelector("catmat-lu-button[label='Mat settings']").click());
@@ -76,11 +71,12 @@ for (const job of jobs) {
   }
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const overlaps = await page.evaluate(OVERLAP, !!job.sheet);
-  if (job.sheet) await page.screenshot({ path: `${OUT}${name}.png` });
-  else await (await page.$("#stage")).screenshot({ path: `${OUT}${name}.png` });
+  const path = join(OUT, `${name}.png`);
+  if (job.sheet) await page.screenshot({ path });
+  else await page.locator("#stage").screenshot({ path });
   if (overflow > 0 || overlaps.length || errors.length) { failures++; console.log(name, { overflow, overlaps, errors }); }
-  await page.close();
+  await env.release(page);
 }
-await browser.close();
-server.close();
+await env.close();
 console.log(failures ? `${failures} job(s) with findings` : "layout checks clean");
+if (failures) process.exitCode = 1;

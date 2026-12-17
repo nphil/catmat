@@ -50,6 +50,8 @@ type: custom:catmat-card
 entity: climate.heated_bed
 ```
 
+The dial surrounds the live mat illustration. Drag the thumb or tap the ring to set a target, or hold −/+ for precise steps. The current temperature is next to the status. Power is separate in the header. Tap the schedule row or gear to edit the schedule and sleep settings. You can also add a picture in the visual card editor.
+
 ## Docs
 
 - [docs/architecture.md](docs/architecture.md): how setup and runtime work, safety rules, assumptions

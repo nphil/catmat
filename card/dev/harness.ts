@@ -1,9 +1,10 @@
-/** The dev page: one card in a themed page. Query: theme, state, w (card width px), unit (°F|°C), sheet=1, text=2 (double text), motion=reduce (use emulation instead). */
+/** Simulated mat. Query: theme, state, w, unit (°F|°C), editor=1, text=2 (double text). */
 import "./ha-standins.ts";
 import "../src/main.ts";
 import { applyTheme, installHaDefaults, isThemeName } from "./ha-theme.ts";
 import { makeMock, type Scenario } from "./mock-hass.ts";
 import type { CatmatCard } from "../src/catmat-card.ts";
+import type { CatmatCardEditor } from "../src/catmat-editor.ts";
 
 const q = new URLSearchParams(location.search);
 const theme = isThemeName(q.get("theme")) ? (q.get("theme") as Parameters<typeof applyTheme>[0]) : "flat-light";
@@ -22,6 +23,14 @@ card.setConfig({ type: "custom:catmat-card", entity: "climate.heated_bed" });
 card.hass = mock.hass;
 mock.onChange = (hass) => (card.hass = hass);
 stage.append(card);
+
+if (q.has("editor")) {
+  const editor = document.createElement("catmat-card-editor") as CatmatCardEditor;
+  editor.hass = mock.hass;
+  editor.setConfig(card._config!);
+  editor.addEventListener("config-changed", (e) => card.setConfig((e as CustomEvent).detail.config));
+  stage.append(editor);
+}
 
 if (q.get("text") === "2") {
   // "Text at 200%": an outer rule in the card's own scope beats the toolkit's :host token values.

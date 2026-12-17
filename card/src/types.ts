@@ -30,4 +30,8 @@ export interface CatmatConfig {
   entity: string;
   /** Replaces the device name in the card's title. */
   name?: string;
+  /** Optional custom mat picture, a local webp data URI made by the editor. */
+  image?: string;
+  /** How the picture sits in its frame: whole picture (contain, default) or filling it (cover). */
+  image_fit?: "contain" | "cover";
 }
