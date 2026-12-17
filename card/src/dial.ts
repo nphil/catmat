@@ -1,264 +1,222 @@
 import { LitElement, css, html, svg, type PropertyValues } from "lit";
-import { MAX_C, MIN_C, cToUnit, type Unit } from "./model.ts";
+import { fireHaptic } from "lucent-ha";
+import { MAX_C, MIN_C, cToUnit, clampC, type Unit } from "./model.ts";
 
-/** The temperature dial: a 240 degree arc with one tick per degree the mat can reach, the warmed-so-far part drawn solid, the part still to warm
- * drawn soft, and a thumb at the target. The target number is the hero in the middle; `controls` is the row beneath (minus, power, plus).
- * It only ever reports a choice (`catmat-dial-change`, whole degrees Celsius); the card decides what to do with it. */
-const W = 240;
-const H = 182;
-const CX = 120;
-const CY = 112;
-const R = 92;
-const START = 150;
-const SWEEP = 240;
+// The physical controller accepts whole °C, but the rotating grip never quantizes the finger's path.
+const CX = 150, CY = 148, R = 120, START = 159, SWEEP = 222;
+const STEP = SWEEP / (MAX_C - MIN_C);
+const angle = (c: number) => (c - MIN_C) * STEP;
+const radians = (degrees: number) => (degrees * Math.PI) / 180;
+const end = (a: number) => `${CX + R * Math.cos(radians(a))} ${CY + R * Math.sin(radians(a))}`;
+const track = `M${end(START)} A${R} ${R} 0 1 1 ${end(START + SWEEP)}`;
+const ticks = Array.from({ length: MAX_C - MIN_C + 1 }, (_, i) => {
+  const major = (MIN_C + i) % 5 === 0;
+  return svg`<path transform="rotate(${START + i * STEP} 150 148)" d="M250 148h${major ? 9 : 5}"></path>`;
+});
 
-const rad = (deg: number): number => (deg * Math.PI) / 180;
-const point = (fraction: number, radius: number): [number, number] => {
-  const a = rad(START + SWEEP * fraction);
-  return [CX + radius * Math.cos(a), CY + radius * Math.sin(a)];
-};
-const f2 = (n: number): string => n.toFixed(2);
-
-function arc(from: number, to: number): string {
-  const [x0, y0] = point(from, R);
-  const [x1, y1] = point(to, R);
-  const large = (to - from) * SWEEP > 180 ? 1 : 0;
-  return `M${f2(x0)} ${f2(y0)}A${R} ${R} 0 ${large} 1 ${f2(x1)} ${f2(y1)}`;
+interface Drag {
+  id: number;
+  x: number;
+  y: number;
+  radius: number;
+  offset: number;
+  degrees: number;
+  lastTick: number;
 }
-
-const fractionOf = (c: number): number => Math.min(1, Math.max(0, (c - MIN_C) / (MAX_C - MIN_C)));
 
 export class CatmatDial extends LitElement {
   static properties = {
-    value: { type: Number },
-    measured: { attribute: false },
-    unit: { type: String },
-    power: { type: Boolean },
-    disabled: { type: Boolean, reflect: true },
-    pending: { type: Boolean },
-    caption: { type: String },
-    _dragging: { state: true },
+    value: { attribute: false }, measured: { attribute: false }, unit: { type: String },
+    power: { type: Boolean }, disabled: { type: Boolean, reflect: true },
+    _preview: { state: true },
   };
-
-  declare value: number | null;
-  declare measured: number | null;
-  declare unit: Unit;
-  declare power: boolean;
-  declare disabled: boolean;
-  declare pending: boolean;
-  declare caption: string;
-  declare _dragging: boolean;
-
-  private _dragStart: number | null = null;
-  private _dragValue: number | null = null;
-  private _keyValue: number | null = null;
-
-  constructor() {
-    super();
-    this.value = null;
-    this.measured = null;
-    this.unit = "°C";
-    this.power = false;
-    this.disabled = false;
-    this.pending = false;
-    this.caption = "";
-    this._dragging = false;
-  }
-
-  private _svg(): SVGSVGElement | null {
-    return this.renderRoot.querySelector("svg");
-  }
-
-  /** Pointer position in the drawing's own units, then the degree under it. `previous` keeps a drag from jumping across the open gap. */
-  private _degreeAt(event: PointerEvent): number | null {
-    const box = this._svg()?.getBoundingClientRect();
-    if (!box || box.width === 0) return null;
-    const x = ((event.clientX - box.left) / box.width) * W - CX;
-    const y = ((event.clientY - box.top) / box.height) * H - CY;
-    const angle = (Math.atan2(y, x) * 180) / Math.PI;
-    const along = (((angle - START) % 360) + 360) % 360;
-    let fraction: number;
-    if (along <= SWEEP) fraction = along / SWEEP;
-    else {
-      // In the open gap: stay at whichever end is nearer to where the thumb was.
-      const was = this.value === null ? 0 : fractionOf(this.value);
-      fraction = was > 0.5 ? 1 : 0;
-    }
-    return Math.round(MIN_C + fraction * (MAX_C - MIN_C));
-  }
-
-  private _choose(c: number | null, commit = false): void {
-    if (c === null) return;
-    if (c !== this.value) {
-      this.dispatchEvent(new CustomEvent("catmat-dial-change", { detail: { value: c }, bubbles: true, composed: true }));
-    }
-    if (commit) this._emitCommit(c);
-  }
-
-  private _emitCommit(c: number): void {
-    this.dispatchEvent(new CustomEvent("catmat-dial-commit", { detail: { value: c }, bubbles: true, composed: true }));
-  }
+  value: number | null = null;
+  measured: number | null = null;
+  unit: Unit = "°C";
+  power = false;
+  disabled = false;
+  private _preview: number | null = null;
+  private _drag?: Drag;
+  private _frame = 0;
 
   private _down = (event: PointerEvent): void => {
-    if (this.disabled || event.button !== 0) return;
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
-    this._dragging = true;
-    this._dragStart = this.value;
-    this._dragValue = this.value;
+    if (this.disabled || this.value === null || this._drag || !event.isPrimary || event.button !== 0) return;
+    if (!(event.target as Element).matches(".grip, .hit")) return;
+    const surface = event.currentTarget as HTMLElement;
+    const box = surface.getBoundingClientRect();
+    const scale = box.width / 300;
+    const drag = this._drag = {
+      id: event.pointerId, x: box.left + CX * scale, y: box.top + CY * scale,
+      radius: R * scale, offset: 0, degrees: angle(this.value), lastTick: -Infinity,
+    };
+    surface.setPointerCapture(event.pointerId);
     event.preventDefault();
+    this._preview = drag.degrees;
+    if ((event.target as Element).classList.contains("grip")) {
+      // Grabbing the edge of the large hit area shouldn't jump the selected temperature.
+      drag.offset = this._bearing(event, drag) - drag.degrees;
+    } else {
+      this._move(event);
+    }
   };
 
+  private _bearing(event: PointerEvent, drag: Drag): number {
+    const a = Math.atan2(event.clientY - drag.y, event.clientX - drag.x) * 180 / Math.PI;
+    return (a - START + 360) % 360;
+  }
+
   private _move = (event: PointerEvent): void => {
-    if (!this._dragging) return;
-    if (this.disabled) return this._cancel(event);
-    const c = this._degreeAt(event);
-    if (c !== null) this._dragValue = c;
-    this._choose(c);
+    const drag = this._drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    // The centre has no useful direction. Keep the last position rather than flipping sides.
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < drag.radius * 0.4) return;
+    const raw = (this._bearing(event, drag) - drag.offset + 360) % 360;
+    drag.degrees = raw <= SWEEP ? raw : drag.degrees > SWEEP / 2 ? SWEEP : 0;
+    if (!this._frame) this._frame = requestAnimationFrame(this._paint);
+  };
+
+  private _paint = (): void => {
+    this._frame = 0;
+    const drag = this._drag;
+    if (!drag || this.disabled || this.value === null) return;
+    const was = this._preview ?? angle(this.value);
+    this._preview = drag.degrees;
+    const now = performance.now();
+    if (Math.round(was / STEP) !== Math.round(drag.degrees / STEP) && now - drag.lastTick >= 60) {
+      fireHaptic("light");
+      drag.lastTick = now;
+    }
   };
 
   private _up = (event: PointerEvent): void => {
-    if (!this._dragging) return;
-    if (this.disabled) return this._cancel(event);
-    this._dragging = false;
-    (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
-    if (this._dragValue !== null && this._dragValue !== this._dragStart) {
-      this._emitCommit(this._dragValue);
-    }
-    this._dragStart = null;
-    this._dragValue = null;
+    const drag = this._drag;
+    if (drag?.id !== event.pointerId) return;
+    const next = MIN_C + Math.round(drag.degrees / STEP);
+    const changed = next !== this.value;
+    if (changed && !this.disabled && drag.lastTick === -Infinity) fireHaptic("light");
+    this._reset();
+    if (changed) this._choose(next, true);
   };
 
   private _cancel = (event: PointerEvent): void => {
-    if (!this._dragging) return;
-    this._dragging = false;
-    (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
-    this._dragStart = null;
-    this._dragValue = null;
+    if (event.pointerId === this._drag?.id) this._reset();
   };
 
-  private _tap = (event: MouseEvent): void => {
-    if (this.disabled) return;
-    const c = this._degreeAt(event as PointerEvent);
-    if (c !== null && c !== this.value) this._choose(c, true);
-  };
-
-  private _key = (event: KeyboardEvent): void => {
-    if (this.disabled || this.value === null) return;
-    const step = event.key === "ArrowUp" || event.key === "ArrowRight" ? 1 : event.key === "ArrowDown" || event.key === "ArrowLeft" ? -1
-      : event.key === "PageUp" ? 5 : event.key === "PageDown" ? -5 : 0;
-    let next: number | null = null;
-    if (step !== 0) next = Math.min(MAX_C, Math.max(MIN_C, this.value + step));
-    else if (event.key === "Home") next = MIN_C;
-    else if (event.key === "End") next = MAX_C;
-    if (next === null) return;
-    event.preventDefault();
-    this._keyValue = next;
-    this._choose(next);
-  };
-
-  private _keyUp = (event: KeyboardEvent): void => {
-    if (this._keyValue === null) return;
-    if (event.key === "ArrowUp" || event.key === "ArrowRight" || event.key === "ArrowDown" || event.key === "ArrowLeft"
-      || event.key === "PageUp" || event.key === "PageDown" || event.key === "Home" || event.key === "End") {
-      const committed = this._keyValue;
-      this._keyValue = null;
-      this._emitCommit(committed);
-    }
-  };
-
-  protected willUpdate(_changed: PropertyValues<this>): void {
-    // Nothing derived is cached: the drawing is a few paths and is cheap to rebuild.
+  private _reset(): void {
+    cancelAnimationFrame(this._frame);
+    this._frame = 0;
+    this._drag = undefined;
+    this._preview = null;
   }
 
-  render() {
-    const value = this.value;
-    const known = value !== null;
-    const ft = known ? fractionOf(value) : 0;
-    const measured = this.measured;
-    const fm = known && measured !== null ? Math.min(ft, fractionOf(measured)) : ft;
-    const behind = known && measured !== null && measured < value;
-    const warmed = known && this.power && (!behind || measured! >= MIN_C);
+  protected willUpdate(changed: PropertyValues<this>): void {
+    if (this._drag && (this.disabled || this.value === null || changed.has('unit'))) this._reset();
+  }
 
-    const lit: string[] = [];
-    const dim: string[] = [];
-    for (let c = MIN_C; c <= MAX_C; c++) {
-      const f = fractionOf(c);
-      const [x0, y0] = point(f, 77);
-      const [x1, y1] = point(f, c % 5 === 0 ? 84 : 81);
-      (known && this.power && c <= value ? lit : dim).push(`M${f2(x0)} ${f2(y0)}L${f2(x1)} ${f2(y1)}`);
+  disconnectedCallback(): void {
+    this._reset();
+    super.disconnectedCallback();
+  }
+
+  private _choose(value: number, immediate: boolean): void {
+    if (this.disabled || this.value === null || value === this.value) return;
+    this.dispatchEvent(new CustomEvent("catmat-dial-change", { detail: { value, immediate }, bubbles: true, composed: true }));
+  }
+
+  private _key = (event: KeyboardEvent): void => {
+    if (this.disabled || this.value === null || this._drag) return;
+    let next: number;
+    switch (event.key) {
+      case "ArrowUp": case "ArrowRight": next = this.value + 1; break;
+      case "ArrowDown": case "ArrowLeft": next = this.value - 1; break;
+      case "PageUp": next = this.value + 5; break;
+      case "PageDown": next = this.value - 5; break;
+      case "Home": next = MIN_C; break;
+      case "End": next = MAX_C; break;
+      default: return;
     }
-    const [tx, ty] = point(ft, R);
-    const [mx0, my0] = point(fractionOf(measured ?? MIN_C), 74);
-    const [mx1, my1] = point(fractionOf(measured ?? MIN_C), 104);
-    // The marker adds nothing within 1.5 °C of the thumb (it would sit on top of it), and the caption already gives the number.
-    const showMarker = known && measured !== null && measured >= MIN_C && measured <= MAX_C && Math.abs(measured - value) >= 1.5;
-    const number = known ? String(cToUnit(value, this.unit)) : "–";
-    const unitLabel = this.unit === "°F" ? "Fahrenheit" : "Celsius";
+    event.preventDefault();
+    this._choose(clampC(next), false);
+  };
 
-    return html`<div class=${`dial${this.power && known ? " on" : ""}${this.disabled ? " disabled" : ""}${this._dragging ? " dragging" : ""}`}>
-      <div class="gauge">
-        <svg viewBox=${`0 0 ${W} ${H}`} role="presentation" focusable="false">
-          <path class="track" d=${arc(0, 1)}></path>
-          ${known && this.power ? (behind
-            ? svg`${measured! >= MIN_C ? svg`<path class="fill" d=${arc(0, fm)}></path>` : null}<path class="fill soft" d=${arc(fm, ft)}></path>`
-            : svg`<path class="fill" d=${arc(0, ft)}></path>`) : known ? svg`<path class="fill idle" d=${arc(0, ft)}></path>` : null}
-          <path class="tick" d=${dim.join("")}></path>
-          <path class="tick lit" d=${lit.join("")}></path>
-          ${showMarker && warmed ? svg`<path class="marker" d=${`M${f2(mx0)} ${f2(my0)}L${f2(mx1)} ${f2(my1)}`}></path>` : null}
-          <path class="hit" d=${arc(0, 1)} @click=${this._tap}></path>
-          ${known ? svg`
-            ${this.pending ? svg`<circle class="pending" cx=${f2(tx)} cy=${f2(ty)} r="21"></circle>` : null}
-            <circle class="thumb" cx=${f2(tx)} cy=${f2(ty)} r="13"></circle>
-            <circle class="thumb-dot" cx=${f2(tx)} cy=${f2(ty)} r="3.4"></circle>` : null}
+  render() {
+    const degrees = this._preview ?? angle(this.value ?? MIN_C);
+    const value = this.value === null ? null : MIN_C + Math.round(degrees / STEP);
+    const known = value !== null;
+    const number = known ? String(cToUnit(value, this.unit)) : "–";
+    const measured = this.measured;
+    const mark = this.power && known && measured !== null && measured >= MIN_C && measured <= MAX_C && Math.abs(value - measured) >= 1.5;
+    const rotation = `transform:rotate(${degrees + START}deg)`;
+    return html`<div class="dial" ?data-dragging=${!!this._drag} ?data-on=${this.power && known}>
+      <div class="gauge" @pointerdown=${this._down} @pointermove=${this._move} @pointerup=${this._up} @pointercancel=${this._cancel} @lostpointercapture=${this._cancel}>
+        <svg viewBox="0 0 300 216" aria-hidden="true" focusable="false">
+          <path class="track" d=${track}></path>
+          <g class="ticks">${ticks}</g>
+          ${known ? svg`<path class=${this.power ? 'fill' : 'fill idle'} d=${track} pathLength=${SWEEP} stroke-dasharray=${SWEEP} style=${`stroke-dashoffset:${SWEEP - degrees}`}></path>` : null}
+          ${mark ? svg`<circle class="marker" cx="270" cy="148" r="4" transform="rotate(${angle(measured) + START} 150 148)"></circle>` : null}
+          <g class="rotor" style=${rotation}>
+            ${known ? svg`<circle class="halo" cx="270" cy="148" r="24"></circle>
+              <circle class="thumb" cx="270" cy="148" r="14"></circle>
+              <circle class="dot" cx="270" cy="148" r="5"></circle>` : null}
+          </g>
+          <path class="hit" d=${track}></path>
         </svg>
-        ${known ? html`<div class="grip" role="slider" tabindex=${this.disabled ? -1 : 0} aria-label="Target temperature"
-            aria-valuemin=${MIN_C} aria-valuemax=${MAX_C} aria-valuenow=${value} aria-valuetext=${`${number} degrees ${unitLabel}`}
-            aria-disabled=${this.disabled ? "true" : "false"}
-            style=${`left:${(tx / W) * 100}%;top:${(ty / H) * 100}%`}
-            @pointerdown=${this._down} @pointermove=${this._move} @pointerup=${this._up} @pointercancel=${this._cancel} @keydown=${this._key} @keyup=${this._keyUp}></div>` : null}
-        <div class="hero" aria-hidden=${known ? "true" : "false"}>
-          <div class="number"><span class="digits">${number}</span>${known ? html`<span class="unit">${this.unit}</span>` : null}</div>
-          ${this.caption ? html`<div class="caption">${this.caption}</div>` : null}
-        </div>
+        <div class="art"><slot name="art"></slot></div>
+        ${known ? html`<div class="orbit" style=${rotation}><div class="grip" role="slider" tabindex=${this.disabled ? -1 : 0} aria-label="Target temperature"
+            aria-valuemin=${cToUnit(MIN_C, this.unit)} aria-valuemax=${cToUnit(MAX_C, this.unit)} aria-valuenow=${number}
+            aria-valuetext=${`${number} degrees ${this.unit === '°F' ? 'Fahrenheit' : 'Celsius'}`}
+            aria-disabled=${String(this.disabled)} @keydown=${this._key}></div></div>` : null}
       </div>
-      <div class="controls"><slot name="controls"></slot></div>
+      <div class="readout" aria-hidden="true">
+        <div class="number"><span class="digits">${number}</span>${known ? html`<span class="unit">${this.unit}</span>` : null}</div>
+        <span class="caption">Target</span>
+      </div>
+      <slot name="controls"></slot>
     </div>`;
   }
 
   static styles = css`
-    :host { display: block; }
-    .dial { width: min(100%, 288px); margin-inline: auto; container-type: inline-size; }
-    .gauge { position: relative; aspect-ratio: ${W} / ${H}; }
+    :host { display: block; min-width: 0; }
+    .dial {
+      --dial-ink: var(--lu-ink-2);
+      position: relative; container-type: inline-size; margin-inline: auto;
+      width: min(100%, var(--mat-dial-size, 340px)); user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+    }
+    .dial[data-on] { --dial-ink: var(--catmat-arc); }
+    .gauge { position: relative; aspect-ratio: 300 / 216; }
     svg { display: block; width: 100%; height: 100%; overflow: visible; }
-    .track, .fill, .tick, .marker, .hit { fill: none; stroke-linecap: round; }
-    .track { stroke: var(--lu-track-off); stroke-width: 10; }
-    .fill { stroke: var(--catmat-arc); stroke-width: 10; transition: stroke var(--lu-motion-label, 120ms) var(--lu-ease), stroke-opacity var(--lu-motion-label, 120ms) var(--lu-ease); }
-    .fill.soft { stroke: var(--catmat-arc); stroke-opacity: .34; }
-    .fill.idle { stroke: color-mix(in srgb, var(--lu-ink) 38%, transparent); }
-    .tick { stroke: color-mix(in srgb, var(--lu-ink) 28%, transparent); stroke-width: 1.6; transition: stroke var(--lu-motion-label, 120ms) var(--lu-ease); }
-    .tick.lit { stroke: var(--catmat-arc); }
-    .marker { stroke: var(--lu-ink); stroke-width: 3; }
-    .hit { stroke: transparent; stroke-width: 34; cursor: pointer; pointer-events: stroke; touch-action: none; }
-    .disabled .hit { cursor: default; pointer-events: none; }
-    .thumb { fill: var(--lu-card, var(--card-background-color)); stroke: var(--lu-ink-2); stroke-width: 3; transition: stroke var(--lu-motion-label, 120ms) var(--lu-ease); }
-    .on .thumb { stroke: var(--catmat-arc); }
-    .thumb-dot { fill: var(--lu-ink-2); transition: fill var(--lu-motion-label, 120ms) var(--lu-ease); }
-    .on .thumb-dot { fill: var(--catmat-arc); }
-    .dragging .fill, .dragging .tick, .dragging .thumb, .dragging .thumb-dot { transition: none; }
-    .pending { fill: none; stroke: var(--catmat-arc); stroke-width: 2; stroke-dasharray: 3 5; opacity: .75; transform-box: fill-box; transform-origin: center; animation: spin 2.4s linear infinite; }
-    .grip { --grip: max(var(--lu-target, 48px), 52px); position: absolute; width: var(--grip); height: var(--grip); margin: calc(var(--grip) / -2) 0 0 calc(var(--grip) / -2); border-radius: 50%; touch-action: none; cursor: grab; outline: none; }
-    .grip:active { cursor: grabbing; }
-    .grip:focus-visible { box-shadow: var(--lu-focus-ring, 0 0 0 2px var(--lu-ink)); background: var(--lu-focus-wash, transparent); }
-    .grip[aria-disabled="true"] { cursor: default; }
-    .hero { position: absolute; left: 50%; top: ${(CY / H) * 100 - 1}%; transform: translate(-50%, -50%); text-align: center; pointer-events: none; width: 62%; }
-    .number { display: flex; justify-content: center; align-items: flex-start; line-height: 1; color: var(--lu-ink); }
-    .digits { font-size: clamp(40px, 21cqi, 64px); font-weight: 500; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-    .unit { font-size: clamp(15px, 7cqi, 22px); font-weight: 500; margin: .32em 0 0 .12em; color: var(--lu-ink-2); }
-    .dial:not(.on) .digits { color: var(--lu-ink-2); }
-    .disabled:not(.on) .digits { color: var(--lu-ink-3); }
-    .caption { margin-top: 6px; font-size: var(--lu-type-label, 14px); line-height: 1.3; color: var(--lu-ink-2); font-variant-numeric: tabular-nums; }
-    .controls { position: relative; margin-top: -26px; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    @media (prefers-reduced-motion: reduce) { .pending { animation: none; } .fill, .tick, .thumb, .thumb-dot { transition: none; } }
+    .track, .fill, .ticks, .hit { fill: none; stroke-linecap: round; pointer-events: none; }
+    .track { stroke: var(--lu-track-off); stroke-width: 11; }
+    .fill { stroke: var(--dial-ink); stroke-width: 11; }
+    .fill.idle { opacity: .45; }
+    .ticks { stroke: color-mix(in srgb, var(--lu-ink) 36%, transparent); stroke-width: 2; }
+    .marker { stroke: var(--lu-canvas); stroke-width: 1.5; fill: var(--lu-ink); }
+    .hit { stroke: transparent; stroke-width: 48px; vector-effect: non-scaling-stroke; cursor: pointer; pointer-events: stroke; touch-action: none; }
+    .rotor, .orbit { transform-origin: 50% 68.51852%; pointer-events: none; }
+    .orbit { position: absolute; inset: 0; }
+    .thumb { stroke: var(--dial-ink); stroke-width: 3.5; fill: var(--lu-canvas); }
+    .dot { fill: var(--dial-ink); }
+    .halo { fill: var(--dial-ink); opacity: 0; }
+    .grip {
+      position: absolute; left: 90%; top: 68.51852%; width: 56px; height: 56px; transform: translate(-50%, -50%);
+      border-radius: 50%; touch-action: none; cursor: grab; pointer-events: auto;
+    }
+    .grip:focus-visible { outline: 2px solid var(--lu-ink); outline-offset: -4px; }
+    :host([disabled]) :is(.hit, .grip) { pointer-events: none; }
+    .art { position: absolute; inset: 24% 23% auto; height: 46%; pointer-events: none; }
+    .readout { position: relative; margin-top: -20cqi; text-align: center; pointer-events: none; }
+    .number { display: flex; justify-content: center; align-items: flex-start; font-variant-numeric: tabular-nums; font-size: 17cqi; font-weight: 600; line-height: 1.05; letter-spacing: -.04em; }
+    .unit { font-size: .43em; margin: .24em 0 0 .08em; font-weight: 500; letter-spacing: 0; }
+    .caption { display: block; font-size: var(--lu-type-label); line-height: 1.35; color: var(--lu-ink-2); }
+    .dial:not([data-on]) .number { color: var(--lu-ink-2); }
+    .dial[data-dragging] .halo { opacity: .2; }
+    .dial[data-dragging] .number { color: var(--catmat-arc); }
+    .dial[data-dragging] .gauge { cursor: grabbing; }
+    @media (prefers-reduced-motion: no-preference) {
+      .halo, .number { transition: opacity 140ms ease, transform 180ms var(--lu-ease), color 120ms ease; }
+      .dial[data-dragging] .number { transform: scale(1.07); }
+      .dial:not([data-dragging]) :is(.rotor, .orbit) { transition: transform 150ms var(--lu-ease); }
+      .dial:not([data-dragging]) .fill { transition: stroke-dashoffset 150ms var(--lu-ease); }
+    }
   `;
 }

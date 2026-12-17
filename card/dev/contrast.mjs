@@ -1,15 +1,9 @@
-/** Measures contrast on real pixels: node dev/contrast.mjs. Text needs 4.5:1; the arc, thumb, switch and selected-tile border need 3:1.
+/** Measures contrast on real pixels: node dev/contrast.mjs (CATMAT_CDP=<url> reuses the preview tab of a running browser). Text needs 4.5:1; the arc, thumb, switch and selected-tile border need 3:1.
  * The background of every item is read from a second screenshot taken with all text hidden, so glass themes (translucent cards over a
  * wallpaper) are measured as they look, not as they are declared. */
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { chromium } from "playwright-core";
-import { serve } from "./serve.mjs";
+import { connect } from "./browser.mjs";
 
-const EXE = process.env.CHROME ?? join(homedir(), ".cache/ms-playwright/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell");
-const server = await serve(0);
-const base = `http://127.0.0.1:${server.address().port}/harness.html`;
-const browser = await chromium.launch({ executablePath: EXE, args: ["--no-sandbox"] });
+const env = await connect();
 
 const COLLECT = (onlySheet) => {
   const toRgba = (css) => { const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true }); c.clearRect(0, 0, 1, 1); c.fillStyle = css; c.fillRect(0, 0, 1, 1); const d = c.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
@@ -60,9 +54,7 @@ let bad = 0;
 for (const job of jobs) {
   const name = `${job.theme}-${job.state}${job.sheet ? "-sheet" : ""}`;
   if (filter && !name.includes(filter)) continue;
-  const page = await browser.newPage({ viewport: { width: 430, height: 900 }, deviceScaleFactor: 1 });
-  await page.goto(`${base}?theme=${job.theme}&state=${job.state}&w=390`);
-  await page.waitForFunction("window.__ready === true");
+  const page = await env.open(`theme=${job.theme}&state=${job.state}&w=390`);
   await page.waitForTimeout(400);
   if (job.sheet) { await page.evaluate(() => window.__card.shadowRoot.querySelector("catmat-lu-button[label='Mat settings']").click()); await page.waitForTimeout(700); }
   // freeze animations so both screenshots agree
@@ -90,8 +82,7 @@ for (const job of jobs) {
   const min = Math.min(...rows.map((x) => x.r / x.need));
   console.log(`${name}: ${rows.length} items, ${fails.length ? "FAIL" : "ok"}${fails.length ? "" : ` (tightest ${(min).toFixed(2)}x of need)`}`);
   for (const f of fails) { bad++; console.log(`   ${f.name}  ${f.r.toFixed(2)} < ${f.need}`); }
-  await page.close();
+  await env.release(page);
 }
-await browser.close();
-server.close();
+await env.close();
 console.log(bad ? `${bad} below threshold` : "contrast ok");
