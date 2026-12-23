@@ -205,9 +205,26 @@
     },
     "bad_hex": {
       "message": "The payload is not valid hex."
+    },
+    "already_on": {
+      "message": "The mat is already on."
     }
   },
   "services": {
+    "warm_up": {
+      "name": "Warm up for a while",
+      "description": "Runs a mat that is off once, at this temperature for this many hours. After that it is off, and the target and running time you normally use are back. Made for automations, for example when the mat gets too cold.",
+      "fields": {
+        "temperature": {
+          "name": "Temperature",
+          "description": "How warm, in Home Assistant's unit: 27 to 55 °C or 81 to 131 °F."
+        },
+        "hours": {
+          "name": "Hours",
+          "description": "How long. The mat ends the run by itself, also without Home Assistant."
+        }
+      }
+    },
     "send_frame": {
       "name": "Send raw frame",
       "description": "Advanced: send any payload to the mat on its command topic. For protocol testing; normal controls are the entities.",

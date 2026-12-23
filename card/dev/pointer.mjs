@@ -62,7 +62,61 @@ async function along(move, from, to) {
   }
 }
 
+const coldSwitch = () => center(`$card().querySelector(".cold catmat-lu-switch").shadowRoot.querySelector("button")`);
+const coldWords = () => page.evaluate(() => $card().querySelector(".cold-open .row-text").innerText.replace(/\s+/g, " "));
+const sheet = () => page.evaluate(() => {
+  const s = $card().querySelector("catmat-lu-sheet");
+  return [s.open, s.querySelector(".panel:not([data-off])")?.dataset.tab];
+});
+const tap = async (point) => { await touch("touchStart", point); await touch("touchEnd"); };
+
 const tests = {
+  async "the too-cold switch turns the automation off and on without opening the sheet"() {
+    await open("cold_on");
+    await page.evaluate(() => $card().querySelector(".cold").scrollIntoView({ block: "center" }));
+    await tap(await coldSwitch());
+    await sleep(700);
+    assert.deepEqual(await calls(), [["automation.turn_off", null]]);
+    assert.equal(await coldWords(), "If it gets below 66°F Do nothing");
+    assert.equal((await sheet())[0], false);
+    await tap(await coldSwitch());
+    await sleep(700);
+    assert.deepEqual((await calls())[1], ["automation.turn_on", null]);
+    assert.equal(await coldWords(), "If it gets below 66°F Warm to 100°F for 2 h");
+  },
+  async "the too-cold words open their own tab"() {
+    await open("cold_on");
+    await page.evaluate(() => $card().querySelector(".cold").scrollIntoView({ block: "center" }));
+    await tap(await center(`$card().querySelector(".cold-open")`));
+    await sleep(500);
+    assert.deepEqual(await sheet(), [true, "cold"]);
+    assert.deepEqual(await calls(), []);
+  },
+  async "a refused too-cold switch goes back and says why"() {
+    await open("cold_on", "&refuse=1");
+    await page.evaluate(() => $card().querySelector(".cold").scrollIntoView({ block: "center" }));
+    await tap(await coldSwitch());
+    await sleep(900);
+    assert.equal(await page.evaluate(() => $card().querySelector(".cold catmat-lu-switch").checked), true);
+    assert.equal(await coldWords(), "If it gets below 66°F Warm to 100°F for 2 h");
+    assert.equal(await page.evaluate(() => $card().querySelector(".cold-cell .error")?.textContent), "The bed did not take the command");
+  },
+  async "holding a too-cold stepper sends one call with the last value"() {
+    await open("cold_on");
+    await page.evaluate(() => $card().querySelector(".cold-open").click());
+    await sleep(600);
+    const plus = await center(`$card().querySelector('.panel[data-tab="cold"] catmat-lu-stepper').shadowRoot.querySelectorAll("button")[1]`);
+    await page.mouse.move(plus.x, plus.y);
+    await page.mouse.down();
+    await sleep(900);
+    await page.mouse.up();
+    await sleep(900);
+    const sent = await calls();
+    assert.equal(sent.length, 1, JSON.stringify(sent));
+    assert.equal(sent[0][0], "input_number.set_value");
+    assert.ok(sent[0][1] >= 69, `held up to ${sent[0][1]}`);
+    assert.equal(await page.evaluate(() => $card().querySelector(".cold-open .row-label").textContent), `If it gets below ${sent[0][1]}°F`);
+  },
   async "mouse drag on the dial sends once, on release"() {
     await open("warm");
     const start = await grip();

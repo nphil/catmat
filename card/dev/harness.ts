@@ -2,7 +2,7 @@
 // Extra URL parameters: refuse=1 (the bed says no), slow=<ms> (the bed answers late), picture=1 (own picture).
 import { mountHarness, type FakeHass } from "lucent-ha/harness";
 import "../src/main.ts";
-import { ID, apply, bed, dayRows, registry, states, type Bed } from "./mat.ts";
+import { COLD, ID, apply, bed, coldBed, dayRows, registry, states, type Bed } from "./mat.ts";
 
 const HOUR = 3_600_000;
 const clock = (at: number): string => new Date(at).toTimeString().slice(0, 5);
@@ -25,6 +25,9 @@ const scene = (patch: () => Partial<Bed>, after?: () => void) => (hass: FakeHass
   then = after;
   pretend = hass;
   hass.entities = registry(spec);
+  // An administrator of a Home Assistant with the flow editor. FakeHass hands the card only the fields it knows.
+  const view = hass.view.bind(hass);
+  hass.view = () => Object.assign(view(), { user: { is_admin: true }, panels: { flow: {} } });
   send(true);
 };
 
@@ -60,6 +63,11 @@ const { hass, card } = mountHarness({
     no_controls: scene(() => on({ measured: 36, link: "no_controls", cut: { at: Date.now() - 7 * HOUR, back: Date.now() - 5.5 * HOUR, restored: true } })),
     enabling: scene(() => ({ link: "enabling" })),
     old: scene(() => on({ old: true })),
+    cold_on: scene(() => ({ room: 22.8, cold: coldBed({ lastAgo: 12 * 3600 }) })),
+    cold_off: scene(() => ({ room: 22.8, cold: coldBed({ on: false, lastAgo: 12 * 3600 }) })),
+    cold_running: scene(() => on({ measured: 31, heating: true, hours: 2, remaining: 120, cold: coldBed({ lastAgo: 0 }) })),
+    cold_never: scene(() => ({ lookAgo: null, quickLook: "never", cold: coldBed() })),
+    cold_missing: scene(() => ({ cold: coldBed({ lost: true }) })),
   },
   create(fake, params) {
     fake.serviceDelay = Number(params.get("slow") ?? 250);
@@ -85,7 +93,7 @@ const { hass, card } = mountHarness({
       context.fill();
       image = canvas.toDataURL("image/webp");
     }
-    element.setConfig({ type: "custom:catmat-card", entity: ID.climate, ...(image ? { image } : {}) });
+    element.setConfig({ type: "custom:catmat-card", entity: ID.climate, ...(image ? { image } : {}), ...(spec.cold ? { too_cold: COLD } : {}) });
     if (then) setTimeout(then);
     return element;
   },

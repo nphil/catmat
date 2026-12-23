@@ -89,8 +89,9 @@ class CatMatDevice:
     """One mat. It reports by itself every 6 s; those reports are the state, and their absence is the outage.
 
     Nothing here starts heating without a user action. By itself it sends status requests, the clock, the user's own
-    schedule and display unit after a power cut, and the user's own (lower) target after Fast heat. Only if the user chose
-    so it also switches the mat on for the two seconds it takes to measure (`_async_look`).
+    schedule and display unit after a power cut, the user's own (lower) target after Fast heat, and the user's own target
+    and run length after a warm-up. Only if the user chose so it also switches the mat on for the two seconds it takes to
+    measure (`_async_look`).
     """
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, broker: CatMatBroker, memory: MemoryStore) -> None:
@@ -470,7 +471,9 @@ class CatMatDevice:
                 return lambda: self.async_set_fahrenheit(memory.fahrenheit)
             self._finish_restoring(True)
         if memory.fast and not status.fast_heat and not self._changes.keys() & {"target", "run"}:
-            return lambda: self.async_set_target(memory.target)
+            return lambda: self._async_send_target(memory.target)
+        if memory.usual_hours is not None and (job := self._after_warm_up(status)) is not None:
+            return job
         since = monotonic() - max(self._read_at, self._looked)
         if memory.look_minutes and since >= memory.look_minutes * 60 and self._may_look(status):
             return self._async_look
@@ -486,6 +489,7 @@ class CatMatDevice:
             if self._job_failures >= _GIVE_UP_AFTER:
                 self._job_failures = 0
                 self.memory.data.fast = False
+                self._forget_warm_up()
                 if self.memory.data.restoring:
                     self._finish_restoring(False)
             self._job = None  # the next report tries again
@@ -503,8 +507,37 @@ class CatMatDevice:
             _LOGGER.warning("%s lost its schedule in a power cut and did not take it back", self.entry.title)
         self._notify()
 
+    def _after_warm_up(self, status: MatStatus) -> Callable[[], Awaitable[None]] | None:
+        """The user's own target and run length come back when a warm-up is over. A scheduled run that takes over keeps its
+        own length, but gets the target back at once.
+        """
+        memory = self.memory.data
+        if self._changes or status.fast_heat or status.sleep_mode:
+            return None
+        if status.running and not self._schedule_took_over(status):
+            return None
+        if memory.usual_target not in (None, status.target_c):
+            return lambda: self._async_send_target(memory.usual_target)
+        if status.running:
+            return None
+        if status.timer_hours_up != memory.usual_hours:
+            return lambda: self._async_send_timer(memory.usual_hours)
+        self._forget_warm_up()
+        return None
+
+    def _schedule_took_over(self, status: MatStatus) -> bool:
+        """When the scheduled start comes during a warm-up, the mat runs on for the schedule's length with the target it has."""
+        since = dt_util.parse_datetime(self.memory.data.warm_since or "")
+        return since is not None and protocol.schedule_began_within(status, dt_util.now() - since)
+
+    def _forget_warm_up(self) -> None:
+        memory = self.memory.data
+        memory.usual_target = memory.usual_hours = memory.warm_since = None
+        self.memory.save()
+
     def _may_look(self, status: MatStatus) -> bool:
-        busy = status.running or self._changes or self.memory.data.fast or self.memory.data.restoring
+        memory = self.memory.data
+        busy = status.running or self._changes or memory.fast or memory.restoring or memory.usual_hours is not None
         return not busy and not protocol.schedule_is_near(status)
 
     async def _async_look(self) -> None:
@@ -609,8 +642,7 @@ class CatMatDevice:
         if self.status is None:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="not_connected")
         change = _Change(apply)
-        if (older := self._changes.pop(key, None)) is not None:
-            older.wake.set()
+        self._replace(key)
         self._changes[key] = change
         self.counts["commands"] += 1
         self._notify()
@@ -636,6 +668,11 @@ class CatMatDevice:
         self.note(f"{key} failed")
         reason = "not_connected" if not self.talking else "not_confirmed" if self.controls.ready else "controls_not_ready"
         raise HomeAssistantError(translation_domain=DOMAIN, translation_key=reason)
+
+    def _replace(self, key: str) -> None:
+        """End a change that is still under way: something newer decides now."""
+        if (older := self._changes.pop(key, None)) is not None:
+            older.wake.set()
 
     async def _async_steps(self, key: str, change: _Change, steps: Sequence[_Step]) -> bool:
         """Send the steps one after the other. False when the mat did not confirm one of them."""
@@ -685,6 +722,34 @@ class CatMatDevice:
             return replace(status, running=False, fast_heat=False, sleep_mode=False, target_c=target)
 
         await self._async_change("run", [_Step(lambda: protocol.build_power(on), lambda s: s.running is on)], apply)
+
+    async def async_warm_up(self, celsius: int, hours: int) -> None:
+        """One run with its own target and length. `_after_warm_up` puts the user's own ones back; they are on disk first."""
+        target = self._checked(protocol.build_set_temperature, celsius)
+        timer = self._checked(protocol.build_timer, hours)
+        view = self._require_view()
+        if view.running:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="already_on")
+        memory = self.memory.data
+        memory.looking = False
+        if memory.usual_hours is None:  # else those of the last warm-up have not come back yet
+            memory.usual_target = self._normal_target(view) if memory.fast else view.target_c
+            memory.usual_hours = view.timer_hours_up
+        memory.warm_since = dt_util.now().isoformat(timespec="seconds")
+        for key in ("target", "timer"):
+            self._replace(key)
+        await self.memory.async_flush()
+        # Always all three frames. A quick look may be switching the mat off at this very moment, and only a start that
+        # comes after that counts; and a target that is set ends what Fast heat left behind.
+        await self._async_change(
+            "run",
+            [
+                _Step(lambda: target, lambda s: s.target_c == celsius),
+                _Step(lambda: timer, lambda s: s.timer_hours_up == hours),
+                _Step(lambda: protocol.build_power(True), lambda s: s.running),
+            ],
+            lambda s: replace(s, running=True, target_c=celsius, timer_hours=hours, timer_minutes=0),
+        )
 
     async def async_set_fast_heat(self, on: bool) -> None:
         """On starts the mat if it is off: a mat that is off would only take over the 55 degrees, for its next run."""
@@ -740,7 +805,12 @@ class CatMatDevice:
 
     async def async_set_target(self, celsius: int) -> None:
         """Also while off, for the next run. During Fast heat or Sleep the mat leaves that mode by itself."""
-        frame = self._checked(protocol.build_set_temperature, celsius)
+        self._checked(protocol.build_set_temperature, celsius)
+        self.memory.data.usual_target = None  # newer than what a warm-up would put back
+        await self._async_send_target(celsius)
+
+    async def _async_send_target(self, celsius: int) -> None:
+        frame = protocol.build_set_temperature(celsius)
         self.memory.data.target = celsius
         await self._async_change(
             "target",
@@ -749,7 +819,13 @@ class CatMatDevice:
         )
 
     async def async_set_timer(self, hours: int) -> None:
-        frame = self._checked(protocol.build_timer, hours)
+        self._checked(protocol.build_timer, hours)
+        if self.memory.data.usual_hours is not None and self.view is not None and not self.view.running:
+            self.memory.data.usual_hours = hours  # during a warm-up it is only the length of that run
+        await self._async_send_timer(hours)
+
+    async def _async_send_timer(self, hours: int) -> None:
+        frame = protocol.build_timer(hours)
         await self._async_change(
             "timer",
             [_Step(lambda: frame, lambda s: s.timer_hours_up == hours)],

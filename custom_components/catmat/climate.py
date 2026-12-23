@@ -15,6 +15,7 @@ from homeassistant.components.climate import (
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.util.unit_conversion import TemperatureConverter
 
 from . import CatMatConfigEntry
 from .const import MAX_TEMP_C, MIN_TEMP_C
@@ -78,6 +79,12 @@ class CatMatClimate(CatMatEntity, ClimateEntity):
 
     async def async_turn_off(self) -> None:
         await self._device.async_set_running(False)
+
+    async def async_warm_up(self, temperature: float, hours: int) -> None:
+        """The `catmat.warm_up` action. The temperature is in Home Assistant's unit."""
+        unit = self.hass.config.units.temperature_unit
+        celsius = TemperatureConverter.convert(temperature, unit, UnitOfTemperature.CELSIUS)
+        await self._device.async_warm_up(round(celsius), hours)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         changes = []

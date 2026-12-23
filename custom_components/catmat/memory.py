@@ -23,6 +23,9 @@ class Memory:
     restoring: bool = False  # schedule and unit are still to be put back
     look_minutes: int = 0  # between two looks at the temperature while off; 0: never
     looking: bool = False  # switched on for a look, and not known to be off again
+    usual_target: int | None = None  # the user's own settings, to put back after a warm-up; None: nothing to put back
+    usual_hours: int | None = None
+    warm_since: str | None = None  # ISO time the warm-up began
     last_seen: str | None = None  # ISO times; this one is written when Home Assistant stops
     power_cut: str | None = None
     power_back: str | None = None

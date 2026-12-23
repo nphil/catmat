@@ -20,6 +20,9 @@ export interface Hass {
   language?: string;
   config?: { unit_system?: { temperature?: string } };
   themes?: unknown;
+  user?: { is_admin?: boolean };
+  /** The pages Home Assistant has, by their address. */
+  panels?: Record<string, unknown>;
   callService(domain: string, service: string, data?: object, target?: object): Promise<unknown>;
   callWS<T>(message: { type: string; [key: string]: unknown }): Promise<T>;
 }

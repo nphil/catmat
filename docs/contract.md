@@ -63,4 +63,24 @@ entity: climate.heated_bed   # the climate entity; everything else is discovered
 name: Heated bed             # optional override
 image: data:image/webp;...   # optional own picture, made by the editor
 image_fit: contain           # or cover
+too_cold:                    # optional: an automation that warms the mat, and the helpers it reads
+  automation: automation.warm_the_cat_bed    # shown as a switch
+  below: input_number.cat_bed_too_cold_below # each in its own unit and limits
+  temperature: input_number.cat_bed_warm_up_to
+  hours: input_number.cat_bed_warm_up_hours
 ```
+
+## Action `catmat.warm_up`
+
+One run with its own target and length, for automations. Target: the climate entity. Both fields are required, and a
+number given as text ("2.0", as helpers have it) is fine.
+
+| Field | Values |
+|---|---|
+| `temperature` | in Home Assistant's unit, 27 to 55 °C or 81 to 131 °F |
+| `hours` | 1 to 23 |
+
+- The mat ends the run itself. Then its usual target and timer come back, also when Home Assistant was away meanwhile.
+- A mat that is on is left alone; the call fails with "already on".
+- What the user sets during the run wins: a new target stays, a new timer counts for that run only.
+- If the scheduled start comes during the run, the mat runs on for the schedule's length, at the usual target.

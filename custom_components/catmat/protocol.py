@@ -284,6 +284,11 @@ def schedule_is_on(status: MatStatus) -> bool:
     return status.schedule_enabled and _minutes_since_start(status) < minutes
 
 
+def schedule_began_within(status: MatStatus, span: timedelta) -> bool:
+    """Inside the scheduled hours, and they began at most this long ago."""
+    return schedule_is_on(status) and timedelta(minutes=_minutes_since_start(status)) < span
+
+
 # --------------------------------------------------------------------------------------------
 # Identity: names derived from the mat's Wi-Fi MAC
 # --------------------------------------------------------------------------------------------

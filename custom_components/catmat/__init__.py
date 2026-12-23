@@ -11,13 +11,14 @@ from pathlib import Path
 
 import voluptuous as vol
 
+from homeassistant.components.climate import DOMAIN as CLIMATE_DOMAIN
 from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import CONF_ADDRESS, EVENT_HOMEASSISTANT_STOP
+from homeassistant.const import ATTR_TEMPERATURE, CONF_ADDRESS, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, service
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.util.hass_dict import HassKey
 
@@ -48,6 +49,12 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _CARD_REGISTERED: HassKey[bool] = HassKey("catmat_card_registered")
 
+SERVICE_WARM_UP = "warm_up"
+WARM_UP_SCHEMA = {
+    vol.Required(ATTR_TEMPERATURE): vol.Coerce(float),
+    # helpers give their number as text, "2.0"
+    vol.Required("hours"): vol.All(vol.Coerce(float), vol.Coerce(int), vol.Range(min=1, max=23)),
+}
 SERVICE_SEND_FRAME = "send_frame"
 SEND_FRAME_SCHEMA = vol.Schema(
     {
@@ -99,6 +106,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
             raise HomeAssistantError(f"Bluetooth dialogue failed: {err.code}") from err
         return {"transcript": transcript}
 
+    service.async_register_platform_entity_service(
+        hass, DOMAIN, SERVICE_WARM_UP, entity_domain=CLIMATE_DOMAIN, schema=WARM_UP_SCHEMA, func="async_warm_up"
+    )
     hass.services.async_register(DOMAIN, SERVICE_SEND_FRAME, _send_frame, schema=SEND_FRAME_SCHEMA)
     hass.services.async_register(
         DOMAIN, SERVICE_SEND_AT, _send_at, schema=SEND_AT_SCHEMA, supports_response=SupportsResponse.ONLY

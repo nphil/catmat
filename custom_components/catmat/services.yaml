@@ -1,3 +1,29 @@
+warm_up:
+  target:
+    entity:
+      integration: catmat
+      domain: climate
+  fields:
+    temperature:
+      required: true
+      example: 38
+      selector:
+        number:
+          min: 27
+          max: 131
+          step: 1
+          unit_of_measurement: "°"
+          mode: box
+    hours:
+      required: true
+      example: 2
+      selector:
+        number:
+          min: 1
+          max: 23
+          step: 1
+          unit_of_measurement: h
+          mode: box
 send_frame:
   fields:
     config_entry_id:

@@ -1,9 +1,11 @@
 # CatMat — agent guide
 
 Home Assistant integration `catmat` + Lovelace card `custom:catmat-card` for the DiroPet PL45-45 heated cat bed
-(BLE `SK-PetPad-01`, address `00:00:5E:00:53:16`, stock firmware, vendor app Syncker `com.syncker.sd` 1.4.1).
+(BLE `SK-PetPad-01`, stock firmware, vendor app Syncker `com.syncker.sd` 1.4.1).
 Repo: GitHub `nphil/catmat` only (no forge repo or builds for this project). **It is public:** no names, Wi-Fi names, addresses
-or other details of the owner's home. Those live in HomeLabber's docs (`homelabber://docs/homeassistant-heated-cat-bed`).
+or other details of the owner's home, also not in commit messages, release texts or pictures: check before every commit and
+release. Those details live in HomeLabber's docs (`homelabber://docs/homeassistant-heated-cat-bed`). Hardware addresses in docs
+and tests are made up (`00:00:5e:00:53:xx`); keep it that way. Never merge or push commits from a copy older than 2026-12-23.
 
 ## Read first
 1. `docs/architecture.md`: setup and runtime design, and what the integration does by itself.
@@ -32,7 +34,8 @@ cd card && npm ci && npm run typecheck && npm test && npm run build   # card: ty
 ## Rules
 - **Never send a start or heat frame except on an explicit user action.** No actuation on startup, reconnect or restore. By
   itself the integration sends only: the status request `55AA070000CC`, the clock `55AA10hhmmCC`, the user's own schedule
-  and display unit after a power cut, and the user's own **lower** target after Fast heat. `tests/test_upkeep.py` guards this.
+  and display unit after a power cut, the user's own **lower** target after Fast heat, and the user's own target and run length
+  after a warm-up. `tests/test_upkeep.py` and `tests/test_warm_up.py` guard this.
   The one exception is the two-second look at the temperature, off by default and chosen by the user (`tests/test_looks.py`).
 - Never send a schedule while the mat's clock is wrong (after a power cut it restarts at 00:00).
 - A PUBACK proves nothing. A command worked when a report shows it.

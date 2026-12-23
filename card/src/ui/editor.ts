@@ -1,4 +1,5 @@
 import { LitElement, css, html, nothing } from "lit";
+import type { TooColdConfig } from "../core/cold.ts";
 import type { Hass } from "../core/hass.ts";
 
 export interface CatmatConfig {
@@ -11,6 +12,8 @@ export interface CatmatConfig {
   image?: string;
   /** How the picture sits in its frame: the whole picture (contain, default) or filling it (cover). */
   image_fit?: "contain" | "cover";
+  /** The automation that warms the bed when it gets too cold, and the numbers it reads. */
+  too_cold?: TooColdConfig;
 }
 
 const MAX_SIDE = 512;
@@ -87,7 +90,18 @@ async function prepareImage(file: File): Promise<string> {
   throw new Error("Could not make that picture small enough. Try a simpler one.");
 }
 
-/** The card's settings dialog: pick the bed, rename it, and optionally use your own picture. */
+const EDITOR_LABELS: Record<string, string> = {
+  entity: "Bed",
+  name: "Name",
+  too_cold: "If it gets too cold",
+  optional: "Optional: an automation that warms the bed when it gets too cold, and the three numbers it reads.",
+  automation: "Automation",
+  below: "Too cold is below",
+  temperature: "Warm to",
+  hours: "For how many hours",
+};
+
+/** The card's settings dialog: pick the bed, rename it, optionally use your own picture and the "too cold" block. */
 export class CatmatCardEditor extends LitElement {
   static properties = {
     hass: { attribute: false },
@@ -148,9 +162,20 @@ export class CatmatCardEditor extends LitElement {
   private _schema = [
     { name: "entity", required: true, selector: { entity: { domain: "climate", integration: "catmat" } } },
     { name: "name", selector: { text: {} } },
+    {
+      // Collapsed until opened; its fields are stored as the `too_cold` block.
+      name: "too_cold", type: "expandable", title: "If it gets too cold",
+      schema: [
+        { name: "optional", type: "constant" },
+        { name: "automation", selector: { entity: { domain: "automation" } } },
+        { name: "below", selector: { entity: { domain: "input_number" } } },
+        { name: "temperature", selector: { entity: { domain: "input_number" } } },
+        { name: "hours", selector: { entity: { domain: "input_number" } } },
+      ],
+    },
   ];
 
-  private _label = (field: { name: string }): string => (field.name === "entity" ? "Bed" : "Name");
+  private _label = (field: { name: string }): string => EDITOR_LABELS[field.name] ?? field.name;
 
   private _emit(config: CatmatConfig): void {
     this._config = config;
@@ -159,7 +184,10 @@ export class CatmatCardEditor extends LitElement {
 
   private _changed = (event: CustomEvent<{ value: CatmatConfig }>): void => {
     event.stopPropagation();
-    this._emit({ ...this._config, ...event.detail.value });
+    const config = { ...this._config, ...event.detail.value };
+    // Emptied pickers leave no block behind.
+    if (config.too_cold && !Object.values(config.too_cold).some(Boolean)) delete config.too_cold;
+    this._emit(config);
   };
 
   private _pick = async (event: Event): Promise<void> => {

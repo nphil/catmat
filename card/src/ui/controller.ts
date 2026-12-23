@@ -1,13 +1,15 @@
 // One controller per card: reads the bed from each new `hass`, follows every change to the bed's answer through
 // `Ops`, keeps the last day's history, and runs its one-minute clock only while the card is on screen.
 import { Ops, fireHaptic } from "lucent-ha";
+import { coldIds, readCold, warmedByCold, type Cold, type ColdNumber, type TooColdConfig } from "../core/cold.ts";
 import { DAY_MS, follow, loadDay, type Series } from "../core/day.ts";
 import { fromC, type Hass, type HassState } from "../core/hass.ts";
 import { HOURS_MAX, HOURS_MIN, MAX_C, MIN_C, STAGE_MAX_C, readMat, steadyEnd, type Mat } from "../core/mat.ts";
 import { discover, type Role, type Roles } from "../core/roles.ts";
 
-/** Repeated steps on a minus or plus become one call. */
-const COALESCE_MS = 400;
+/** Repeated steps on a minus or plus become one call. Longer than the 400 ms a held button waits before it repeats,
+ * or the first step of a hold would be sent on its own. */
+const COALESCE_MS = 500;
 /** After a reconnect the bed takes a few seconds, now and then a second round; say nothing before this. */
 const ENABLING_QUIET_MS = 15_000;
 const CLOCK_MS = 60_000;
@@ -29,11 +31,21 @@ export class Controller {
   slowStart = false;
   readonly ops = new Ops({ changed: () => this.changed(), refused: "The bed did not take that. Try again." });
 
+  /** The "too cold" automation and its numbers, when the card has them configured. */
+  cold: Cold | null = null;
+  /** True while the bed runs because of it. */
+  byCold = false;
+  /** Its changes go to Home Assistant, not to the bed, so losing the bed does not forget them. */
+  readonly coldOps = new Ops({ changed: () => this.changed(), refused: "Home Assistant did not take that. Try again." });
+
   private entity = "";
+  private coldConfig: TooColdConfig | undefined;
   private registry: Hass["entities"] | null = null;
+  /** Every entity the card shows, and its state as last seen. */
+  private watch: string[] = [];
   private seen: (HassState | undefined)[] = [];
   private readonly listeners = new Set<() => void>();
-  private readonly waiting = new Map<string, { timer: ReturnType<typeof setTimeout>; skip: () => void; send: () => void }>();
+  private readonly waiting = new Map<string, { ops: Ops; timer: ReturnType<typeof setTimeout>; skip: () => void; send: () => void }>();
   private visible = false;
   private clock: ReturnType<typeof setInterval> | undefined;
   private enabling: ReturnType<typeof setTimeout> | undefined;
@@ -49,26 +61,27 @@ export class Controller {
     for (const listener of this.listeners) listener();
   }
 
-  /** Cheap when nothing of this bed changed: Home Assistant hands a new `hass` for every state anywhere. */
-  update(hass: Hass, entity: string): void {
+  /** Cheap when nothing of this card changed: Home Assistant hands a new `hass` for every state anywhere. */
+  update(hass: Hass, entity: string, cold?: TooColdConfig): void {
     const settings = this.hass?.locale !== hass.locale || this.hass?.themes !== hass.themes;
     this.hass = hass;
     let fresh = settings;
-    if (entity !== this.entity || hass.entities !== this.registry) {
+    if (entity !== this.entity || hass.entities !== this.registry || cold !== this.coldConfig) {
       if (entity !== this.entity) this.reset();
       this.entity = entity;
       this.registry = hass.entities;
+      this.coldConfig = cold;
       this.roles = discover(hass, entity);
+      this.watch = [...Object.values(this.roles), ...coldIds(cold)];
       fresh = true;
     }
-    const ids = Object.values(this.roles);
-    if (ids.length !== this.seen.length) fresh = true;
-    for (let i = 0; i < ids.length; i++) {
-      const state = hass.states[ids[i]!];
+    if (this.watch.length !== this.seen.length) fresh = true;
+    for (let i = 0; i < this.watch.length; i++) {
+      const state = hass.states[this.watch[i]!];
       if (state !== this.seen[i]) fresh = true;
       this.seen[i] = state;
     }
-    this.seen.length = ids.length;
+    this.seen.length = this.watch.length;
     if (!fresh) return;
     this.read();
     this.changed();
@@ -83,6 +96,9 @@ export class Controller {
     else if (mat.targetC !== null && mat.targetC < MAX_C && mat.fast === false) this.backC = mat.targetC;
     if (!mat.reachable && before?.reachable) this.forget();
     this.ops.settle();
+    const cold = (this.cold = readCold(this.hass, this.coldConfig));
+    this.byCold = cold !== null && mat.reachable && warmedByCold(cold, this.hass.states[this.roles.climate ?? ""]);
+    this.coldOps.settle();
     if (mat.link !== "enabling") {
       clearTimeout(this.enabling);
       this.enabling = undefined;
@@ -93,14 +109,15 @@ export class Controller {
     if (this.series && follow(this.series, this.hass, this.roles, Date.now())) this.seriesAt++;
   }
 
-  /** Nothing asked for can arrive any more. */
+  /** Nothing asked of the bed can arrive any more. */
   private forget(): void {
     for (const [key, wait] of this.waiting) {
+      if (wait.ops !== this.ops) continue;
       clearTimeout(wait.timer);
       wait.skip();
       this.ops.clear(key);
+      this.waiting.delete(key);
     }
-    this.waiting.clear();
   }
 
   private reset(): void {
@@ -169,6 +186,7 @@ export class Controller {
     clearTimeout(this.enabling);
     this.visible = false;
     this.ops.dispose();
+    this.coldOps.dispose();
   }
 
   // ---- changing the bed ----
@@ -185,7 +203,7 @@ export class Controller {
   }
 
   /** Shows `value` at once and sends it when the presses stop. */
-  private later(key: string, value: number, send: () => Promise<unknown>, echo: () => unknown): void {
+  private later(key: string, value: number, send: () => Promise<unknown>, echo: () => unknown, ops: Ops = this.ops): void {
     const old = this.waiting.get(key);
     clearTimeout(old?.timer);
     let go = (): void => undefined;
@@ -199,8 +217,8 @@ export class Controller {
         this.changed();
       };
     });
-    this.waiting.set(key, { timer: setTimeout(go, COALESCE_MS), skip, send: go });
-    void this.ops.run(key, value, () => work, echo);
+    this.waiting.set(key, { ops, timer: setTimeout(go, COALESCE_MS), skip, send: go });
+    void ops.run(key, value, () => work, echo);
     // The older run is replaced by now, so letting it finish changes nothing.
     old?.skip();
   }
@@ -287,5 +305,19 @@ export class Controller {
 
   refresh(): void {
     this.run("refresh", true, () => this.call("button", "press", "refresh"));
+  }
+
+  /** The "too cold" automation's switch. */
+  coldSwitch(on: boolean): void {
+    const entity = this.coldConfig?.automation;
+    if (!entity) return;
+    fireHaptic("light");
+    void this.coldOps.run("on", on, () => this.hass.callService("automation", on ? "turn_on" : "turn_off", { entity_id: entity }), () => this.cold?.on);
+  }
+
+  coldNumber(part: ColdNumber, value: number): void {
+    const entity = this.coldConfig?.[part];
+    if (!entity) return;
+    this.later(part, value, () => this.hass.callService("input_number", "set_value", { entity_id: entity, value }), () => this.cold?.[part]?.value, this.coldOps);
   }
 }

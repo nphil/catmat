@@ -1,5 +1,6 @@
 // What the card says about the bed: one headline and one line, and the short texts beside its controls. No DOM.
-import { clockText, tempText, type Hass } from "./hass.ts";
+import type { Cold, Helper } from "./cold.ts";
+import { clockText, tempText, type Hass, type Unit } from "./hass.ts";
 import { MAX_C, dayWord, minutesToTarget, missedStart, nextStart, warming, type Link, type Mat, type PowerCut, type Schedule } from "./mat.ts";
 
 export interface Said {
@@ -34,10 +35,12 @@ function sayOn(mat: Mat, backC: number | null): Said {
 /** A reading this old no longer counts as now. */
 const NOW_FOR_MS = 15 * 60_000;
 
+const old = (mat: Mat, now: number): boolean => mat.measuredAt !== null && now - mat.measuredAt > NOW_FOR_MS;
+
 /** The caption under the dial's temperature. */
 export function measuredText(hass: Hass, mat: Mat, now: number): string {
   if (mat.measuredC === null) return "Not measured yet";
-  return mat.measuredAt !== null && now - mat.measuredAt > NOW_FOR_MS ? `At ${clockText(hass, mat.measuredAt)}` : "Now";
+  return old(mat, now) ? `At ${clockText(hass, mat.measuredAt!)}` : "Now";
 }
 
 function sayOff(hass: Hass, mat: Mat, now: number): Said {
@@ -59,16 +62,61 @@ const CONNECTION: Record<Link, string> = {
 };
 export const connectionText = (link: Link): string => CONNECTION[link];
 
+/** "Today", "Yesterday" or "Jan 3": the day something happened. */
+function pastDay(hass: Hass, at: number, now: number): string {
+  const date = new Date(at), yesterday = new Date(now);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (date.toDateString() === new Date(now).toDateString()) return "Today";
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return date.toLocaleDateString(hass.locale?.language ?? "en", { month: "short", day: "numeric" });
+}
+
 /** "Today at 11 AM, schedule put back". */
 export function powerCutText(hass: Hass, cut: PowerCut | null, now: number): string {
   if (!cut) return "None seen";
-  const date = new Date(cut.at), yesterday = new Date(now);
-  yesterday.setDate(yesterday.getDate() - 1);
-  const day = date.toDateString() === new Date(now).toDateString() ? "Today"
-    : date.toDateString() === yesterday.toDateString() ? "Yesterday"
-      : date.toLocaleDateString(hass.locale?.language ?? "en", { month: "short", day: "numeric" });
   const restored = cut.restored === null ? "" : cut.restored ? ", schedule put back" : ", schedule not put back yet";
-  return `${day} at ${clockText(hass, cut.at)}${restored}`;
+  return `${pastDay(hass, cut.at, now)} at ${clockText(hass, cut.at)}${restored}`;
+}
+
+export interface ColdRow {
+  label: string;
+  value: string;
+}
+
+/** A helper's number in its own unit: "66°F". */
+const helperText = (helper: Helper, unit: Unit): string => `${helper.value}${helper.unit || unit}`;
+
+function warmText(cold: Cold, unit: Unit): string {
+  const to = cold.temperature && helperText(cold.temperature, unit);
+  const hours = cold.hours && `${cold.hours.value} h`;
+  if (to) return hours ? `Warm to ${to} for ${hours}` : `Warm to ${to}`;
+  return hours ? `Warm it for ${hours}` : "Warm it up";
+}
+
+/** The "too cold" row on the card's face, read as one sentence. `on` is the automation's switch as shown, `never`
+ * means the bed is not measured while off, `running` that this run is the automation's and ends at `endsAt`. */
+export function coldRow(hass: Hass, cold: Cold, row: { on: boolean | null; never: boolean; running: boolean; endsAt: number | null; unit: Unit }): ColdRow {
+  const below = cold.below && helperText(cold.below, row.unit);
+  const label = below ? `If it gets below ${below}` : "If it gets too cold";
+  if (cold.lost.length) {
+    const automation = cold.lost.find((lost) => lost.part === "automation");
+    return { label: "If it gets too cold", value: automation ? `Its automation is ${automation.unavailable ? "unavailable" : "missing"}` : "One of its settings is missing" };
+  }
+  if (row.running) {
+    return { label: below ? `It got below ${below}` : "It got too cold", value: row.endsAt === null ? "Warming it now" : `Warm until ${clockText(hass, row.endsAt)}` };
+  }
+  if (!row.on) return { label, value: "Do nothing" };
+  if (row.never) return { label: "Needs “Measure while off”", value: "Tap to set it up" };
+  return { label, value: warmText(cold, row.unit) };
+}
+
+/** The quiet line on the Too cold tab: "73°F now. Last warmed today at 3:12 AM". */
+export function coldLine(hass: Hass, mat: Mat, lastAt: number | null, now: number): string {
+  const reading = mat.measuredC === null ? ""
+    : `${tempText(mat.measuredC, mat.unit)} ${old(mat, now) ? `at ${clockText(hass, mat.measuredAt!)}` : "now"}. `;
+  if (lastAt === null) return `${reading}Not needed so far`;
+  const day = pastDay(hass, lastAt, now);
+  return `${reading}Last warmed ${day === "Today" || day === "Yesterday" ? day.toLowerCase() : `on ${day}`} at ${clockText(hass, lastAt)}`;
 }
 
 /** True when the schedule starts within the hour, so "Warm the bed" need not shout. */

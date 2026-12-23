@@ -82,6 +82,14 @@ One thing at a time, only while the controls work, and **never a start or heat f
 | The mat's clock is more than 2 minutes off (24 h; the vendor app overlooks exactly 12 h) | Set it to the nearest minute, at most once a minute. A correction of up to 10 minutes waits if it would step over the schedule's start minute: skipping that minute skips the run, going back over it starts it twice. |
 | First report after a power cut: the schedule is blank | Clock first, then the last known schedule, then the display unit. The order matters: the mat's clock restarts at 00:00, where a midnight schedule would start at once. Three refusals end it until the next connect. |
 | Fast heat ended, or was stopped | Back to the target from before, if that is lower. The mat itself stays at 50 °C, or at 55 °C after a stop, and then even starts its next run in Fast heat. |
+| A warm-up is over | The user's own target and run length back, see below. |
+
+**The warm-up** (`catmat.warm_up`, `async_warm_up`) is one run with its own target and length, made for automations. The
+mat keeps both for all later runs, so the user's own ones go to disk first (`memory.usual_target`, `usual_hours`) and come
+back at the first report that shows the mat off (`_after_warm_up`). A scheduled start during a warm-up takes the run over
+with the schedule's length but the warm-up's target (seen on the real mat), so then the target comes back at once and the
+length after the run. The three frames always go out in the order target, timer, start: the call often comes from a quick
+look that is about to send its "off", and only a start after that counts.
 
 **The quick look** (`_async_look`) is the one exception to "never a start frame", and only if the user chose an interval in
 `select.…_measure_while_off` (default: never), or pressed Refresh. On, a status request every 0.4 s until four reports in a

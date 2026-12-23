@@ -1,12 +1,13 @@
 // The card's reading of the bed and its words, against the pretend mat.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ID, bed, dayRows, registry, states, type Bed } from "../dev/mat.ts";
+import { COLD, ID, bed, coldBed, dayRows, registry, states, type Bed, type ColdBed } from "../dev/mat.ts";
+import { readCold, warmedByCold, type Cold } from "../src/core/cold.ts";
 import { DAY_MS, curve, follow, loadDay, momentAt, stretchAt, stretches, warmMs, type Series } from "../src/core/day.ts";
 import type { Hass } from "../src/core/hass.ts";
 import { nextStart, readMat, dayWord, steadyEnd } from "../src/core/mat.ts";
 import { discover } from "../src/core/roles.ts";
-import { measuredText, say, scheduleSummary, startsSoon } from "../src/core/words.ts";
+import { coldLine, coldRow, measuredText, say, scheduleSummary, startsSoon } from "../src/core/words.ts";
 import { spline, type XY } from "../src/core/spline.ts";
 
 /** A Monday, 3 PM local time. */
@@ -229,4 +230,55 @@ test("the day follows live changes and survives old history without temperatures
   hass.states[ID.climate] = { state: "heat", attributes: {}, last_changed: new Date(NOW).toISOString() };
   assert.equal(follow(input, hass, roles, NOW), true);
   assert.equal(stretches(input, NOW - DAY_MS + 60_000, NOW + 60_000, "°F").at(-1)!.kind, "warm");
+});
+
+function coldFor(cold: Partial<ColdBed>, spec: Partial<Bed> = {}): { hass: Hass; cold: Cold } {
+  const hass = hassFor(bed({ ...spec, cold: coldBed(cold) }));
+  return { hass, cold: readCold(hass, COLD)! };
+}
+
+test("the too-cold row reads as one sentence in each state", () => {
+  const row = (spec: Partial<ColdBed>, at: { never?: boolean; running?: boolean; endsAt?: number | null } = {}): [string, string] => {
+    const { hass, cold } = coldFor(spec);
+    const { label, value } = coldRow(hass, cold, { on: cold.on, never: false, running: false, endsAt: null, unit: "°F", ...at });
+    return [label, value];
+  };
+  assert.deepEqual(row({}), ["If it gets below 66°F", "Warm to 100°F for 2 h"]);
+  assert.deepEqual(row({ on: false }), ["If it gets below 66°F", "Do nothing"]);
+  assert.deepEqual(row({ on: false }, { never: true }), ["If it gets below 66°F", "Do nothing"]);
+  assert.deepEqual(row({}, { never: true }), ["Needs “Measure while off”", "Tap to set it up"]);
+  assert.deepEqual(row({}, { running: true, endsAt: NOW + 130 * 60_000 }), ["It got below 66°F", "Warm until 5:10 PM"]);
+  assert.deepEqual(row({ lost: true }), ["If it gets too cold", "Its automation is missing"]);
+});
+
+test("a block with only some helpers leaves the others out", () => {
+  const hass = hassFor(bed({ cold: coldBed() }));
+  const words = (config: object) => coldRow(hass, readCold(hass, config)!, { on: true, never: false, running: false, endsAt: null, unit: "°F" });
+  assert.deepEqual(words({ automation: COLD.automation }), { label: "If it gets too cold", value: "Warm it up" });
+  assert.deepEqual(words({ automation: COLD.automation, hours: COLD.hours }), { label: "If it gets too cold", value: "Warm it for 2 h" });
+  assert.deepEqual(words({ automation: COLD.automation, temperature: "input_number.gone" }), { label: "If it gets too cold", value: "One of its settings is missing" });
+  assert.equal(readCold(hass, { below: COLD.below }), null);
+});
+
+test("the bed runs because of the cold only when both happened together", () => {
+  const { cold } = coldFor({ lastAgo: 600 });
+  const climate = (state: string, secondsAfter: number) => ({ state, attributes: {}, last_changed: new Date(cold.lastAt! + secondsAfter * 1000).toISOString() });
+  assert.equal(warmedByCold(cold, climate("heat", 0)), true);
+  assert.equal(warmedByCold(cold, climate("heat", -89)), true);
+  assert.equal(warmedByCold(cold, climate("heat", 91)), false);
+  assert.equal(warmedByCold(cold, climate("off", 0)), false);
+  assert.equal(warmedByCold(coldFor({}).cold, climate("heat", 0)), false);
+});
+
+test("the Too cold tab says the temperature and when it last warmed", () => {
+  const line = (spec: Partial<Bed>, lastAt: number | null): string => {
+    const { hass, mat } = read(spec);
+    return coldLine(hass, mat, lastAt, NOW);
+  };
+  const night = new Date(2026, 0, 5, 3, 12).getTime();
+  assert.equal(line({ room: 22.8 }, night), "73°F now. Last warmed today at 3:12 AM");
+  assert.equal(line({ room: 22.8 }, night - 86_400_000), "73°F now. Last warmed yesterday at 3:12 AM");
+  assert.equal(line({ room: 22.8 }, night - 2 * 86_400_000), "73°F now. Last warmed on Jan 3 at 3:12 AM");
+  assert.equal(line({ room: 22.8, lookAgo: 58 * 60 }, null), "73°F at 2:02 PM. Not needed so far");
+  assert.equal(line({ lookAgo: null }, null), "Not needed so far");
 });

@@ -42,12 +42,34 @@ export interface Bed {
   /** Home Assistant's temperature unit. */
   unit: "°C" | "°F";
   old: boolean;
+  /** The "too cold" automation and its helpers; null: the card is not given them. */
+  cold: ColdBed | null;
 }
+
+export interface ColdBed {
+  on: boolean;
+  below: number;
+  to: number;
+  hours: number;
+  /** Seconds since it last warmed the bed; null: never. */
+  lastAgo: number | null;
+  /** The automation is not there. */
+  lost?: boolean;
+}
+
+export const coldBed = (patch: Partial<ColdBed> = {}): ColdBed => ({ on: true, below: 66, to: 100, hours: 2, lastAgo: null, ...patch });
+
+export const COLD = {
+  automation: "automation.warm_the_bed_when_cold",
+  below: "input_number.bed_too_cold_below",
+  temperature: "input_number.bed_too_cold_warm_to",
+  hours: "input_number.bed_too_cold_hours",
+} as const;
 
 export const bed = (patch: Partial<Bed> = {}): Bed => ({
   power: false, target: 38, measured: null, room: 21.1, lookAgo: 240, quickLook: "10_min", heating: false, fast: false, returnsTo: null, sleep: false, hours: 7, remaining: null,
   schedule: true, start: "00:00", duration: 8, repeat: "daily", stages: [40, 37, 34, 31], display: "fahrenheit",
-  link: "online", cut: null, unit: "°F", old: false, ...patch,
+  link: "online", cut: null, unit: "°F", old: false, cold: null, ...patch,
 });
 
 export function registry(spec: Bed): Record<string, { entity_id: string; device_id: string; platform: string; translation_key: string }> {
@@ -103,6 +125,18 @@ export function states(spec: Bed, now = Date.now()): Row[] {
   put("connected", gone ? "off" : "on");
   put("controls", spec.link === "online" || spec.link === "reconnecting" ? "on" : "off");
   put("refresh", "unknown");
+  const { cold } = spec;
+  if (cold) {
+    if (!cold.lost) {
+      rows.push({ id: COLD.automation, state: cold.on ? "on" : "off", ago: 0, attributes: { friendly_name: "Warm the bed when cold", id: "1700000000000", last_triggered: cold.lastAgo === null ? null : new Date(now - cold.lastAgo * 1000).toISOString() } });
+    }
+    const helper = (id: string, value: number, min: number, max: number, unit: string): void => {
+      rows.push({ id, state: value.toFixed(1), ago: 0, attributes: { unit_of_measurement: unit, min, max, step: 1, mode: "box" } });
+    };
+    helper(COLD.below, cold.below, 50, 80, spec.unit);
+    helper(COLD.temperature, cold.to, 81, 131, spec.unit);
+    helper(COLD.hours, cold.hours, 1, 12, "h");
+  }
   return rows;
 }
 
@@ -118,7 +152,12 @@ export function apply(spec: Bed, domain: string, service: string, data: Record<s
     spec.measured = null;
     spec.heating = true;
   };
-  if (domain === "button") {
+  if (domain === "automation") {
+    if (spec.cold) spec.cold.on = service === "turn_on";
+  } else if (domain === "input_number") {
+    const value = Number(data.value);
+    if (spec.cold) spec.cold[id === COLD.below ? "below" : id === COLD.temperature ? "to" : "hours"] = value;
+  } else if (domain === "button") {
     spec.lookAgo = 0;
   } else if (domain === "climate" && service === "set_hvac_mode") {
     if (data.hvac_mode === "heat") start();

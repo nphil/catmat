@@ -7,7 +7,7 @@ from enum import StrEnum
 from homeassistant.const import Platform
 
 DOMAIN = "catmat"
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,

@@ -5,10 +5,14 @@ repository but in HomeLabber: `homelabber://docs/homeassistant-heated-cat-bed`.
 
 ## Current version
 
-**0.6.0**, installed through the Marketplace. 0.5.0 rebuilt the integration around measured behaviour of the real mat. 0.6.0
+**0.7.0**, installed through the Marketplace. 0.5.0 rebuilt the integration around measured behaviour of the real mat. 0.6.0
 shows the bed's temperature while it is off ("Measure while off", 10 minutes in this installation) and has a card built around
-that temperature. [architecture.md](architecture.md) and [card/DESIGN.md](../card/DESIGN.md) describe both as they are now.
-Rollback version: v0.5.0 (reads the same entry and the same `.storage/catmat.<entry id>`).
+that temperature. 0.7.0 adds the action `catmat.warm_up` and the card's "too cold" row and page for an automation that uses it
+(the owner's own one is described in HomeLabber). [architecture.md](architecture.md) and [card/DESIGN.md](../card/DESIGN.md)
+describe both as they are now. Rollback version: v0.6.0 (reads the same entry and the same `.storage/catmat.<entry id>`).
+
+The repository was replaced by a fresh one with a cleaned history on 2026-12-23. Never merge or push a commit from an older
+copy: its files carry private details. The hardware addresses in docs and tests are made up on purpose.
 
 ## Why it was rebuilt: a week of v0.2 to v0.4 on the real mat (2026-12-15 to 23)
 

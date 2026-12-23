@@ -113,6 +113,9 @@
     }
   },
   "services": {
+    "warm_up": {
+      "service": "mdi:snowflake-thermometer"
+    },
     "send_frame": {
       "service": "mdi:console-line"
     },

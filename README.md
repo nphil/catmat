@@ -46,6 +46,9 @@ then accept the discovered "SK-PetPad" device under **Settings → Devices & ser
 | Connection | Online, reconnecting, off Wi-Fi, no power, or controls blocked |
 | Last power cut | When, and whether the settings were put back |
 
+**For automations** there is the action `catmat.warm_up`: one run at a temperature for a number of hours. Afterwards the mat
+is off and the target and timer you normally use are back.
+
 Advanced actions: `catmat.send_frame` (send any frame) and `catmat.send_at` (talk to the mat's Wi-Fi module over
 Bluetooth); see [docs/architecture.md](docs/architecture.md#advanced-actions).
 
@@ -57,6 +60,43 @@ entity: climate.heated_bed
 ```
 
 The big number is the bed's temperature now, or its last reading with the time. Drag the thumb or tap the ring to set a target, or hold −/+ for single degrees. Below are the last 24 hours as a temperature curve; slide along it to read a moment. Tap the schedule row or the gear for schedule, Sleep temperatures and settings. The visual card editor also takes a picture of your own.
+
+### Warm the bed when it gets too cold
+
+1. Set **Measure while off** (gear → Bed) to 10 minutes. The mat has no idea how cold it is while it is off.
+2. Create three number helpers (Settings → Devices & services → Helpers): the limit, the temperature and the hours.
+3. Create this automation, with your own entity names:
+
+```yaml
+alias: Warm the cat bed when it gets too cold
+triggers:
+  - alias: The bed was measured
+    trigger: state
+    entity_id: sensor.heated_bed_temperature
+    attribute: measured_at
+conditions:
+  - alias: It is colder than your limit
+    condition: numeric_state
+    entity_id: sensor.heated_bed_temperature
+    below: input_number.cat_bed_too_cold_below
+  - alias: The bed has been off for 30 minutes
+    condition: state
+    entity_id: climate.heated_bed
+    state: "off"
+    for: { minutes: 30 }
+actions:
+  - alias: Warm the bed for a while
+    action: catmat.warm_up
+    target: { entity_id: climate.heated_bed }
+    data:
+      temperature: "{{ states('input_number.cat_bed_warm_up_to') | float }}"
+      hours: "{{ states('input_number.cat_bed_warm_up_hours') | int }}"
+```
+
+4. Name the four in the card's editor under **If it gets too cold**. The card then shows the rule, switches it on and off,
+   and changes its numbers.
+
+A bed on the floor is often several degrees colder than the room, so start with a low limit and see how often it comes on.
 
 ## Docs
 

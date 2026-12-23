@@ -53,7 +53,7 @@ Conventions
 | Sleep on (`0601`) | Target = stage 1, timer 8 h, ends Fast heat; the first step comes after 1 h. Does nothing while off. |
 | Sleep off, or a stop during Sleep | Puts the old target and timer back. |
 | Setting a target during either | Ends that mode. |
-| Schedule | Starts a run of the set length when the clock shows the start minute. Switching it on inside its window does not start it, and a stopped scheduled run stays off. |
+| Schedule | Starts a run of the set length when the clock shows the start minute. A mat that is already on runs on with that length instead of its own (10:24 h left became 7:59) and keeps its target. Switching it on inside its window does not start it, and a stopped scheduled run stays off. |
 | Clock | 24 h. `10hhmm` starts the minute at zero seconds. |
 | Power cut | Loses the whole schedule (all six fields read 0), the clock (restarts at 00:00) and the display unit (°C). Comes back switched off with a reading of 0. Keeps target, timer and Sleep temperatures. |
 
