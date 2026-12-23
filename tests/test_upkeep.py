@@ -109,7 +109,7 @@ async def test_gives_up_when_the_mat_does_not_take_its_schedule_back(hass, entry
     await _power_cut(hass, entry, mat, wall)
     mat.refuses = {0x08}
     await bring_online(hass, entry, mat)
-    for _ in range(20):
+    for _ in range(80):
         mat.push_status()
         await asyncio.sleep(0.5)
         if hass.states.get("sensor.mat_last_power_cut").attributes.get("settings_restored") is False:

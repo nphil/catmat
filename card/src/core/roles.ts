@@ -6,7 +6,7 @@ export const ROLE_KEYS = {
   schedule: "schedule", start: "schedule_start", duration: "schedule_duration", repeat: "schedule_repeat",
   stage1: "sleep_stage_1", stage2: "sleep_stage_2", stage3: "sleep_stage_3", stage4: "sleep_stage_4",
   unit: "display_unit", connection: "connection", powerCut: "last_power_cut", connected: "connected", controls: "controls_ready",
-  refresh: "refresh",
+  refresh: "refresh", quickLook: "quick_look",
 } as const;
 
 export type Role = keyof typeof ROLE_KEYS;

@@ -10,32 +10,35 @@ own picture.
 Top to bottom on a phone:
 
 1. **Name and settings** (the gear opens the sheet).
-2. **The dial**: a 222° arc around the bed and its controller, the target number, minus and plus.
-3. **One headline and one line** that say what the bed is doing (`src/core/words.ts` is the only place with these
-   texts).
+2. **The dial**: a 222° arc around the pad. The big number is **the bed's temperature now**, with "Now" or
+   "At 2:02 PM" (older than 15 minutes) under it, or "–" and "Not measured yet". The **target sits between minus and
+   plus**. While the target is being set (thumb held, or minus/plus presses not yet sent) the big number shows it in
+   the heat colour with the caption "Target"; then the temperature is back. Nothing moves in the layout.
+3. **One headline and one line** that say what is happening or coming (`src/core/words.ts` is the only place with
+   these texts). The line does not repeat the temperature on the dial.
 4. **One main button**: "Warm the bed" (primary) or "Turn off" (quiet). It turns quiet when the schedule starts
    within the hour. Gone when the bed cannot be reached.
 5. **Fast heat and Sleep**: two independent pressed tiles, each with one line saying what it does.
-6. **How long** (1 to 23 h). While on, the label reads "Off at 7:20 PM": the only place the end time is said. The
-   bed counts whole minutes down (0 during the last), so the end is one minute after the count; the shown time only
-   moves when a new report differs by more than a minute.
-7. **Schedule row**, opens the sheet's Schedule tab.
-8. **Last 24 hours**: a strip that can be dragged; the line under it tells the moment under the finger.
+6. **How long** (1 to 23 h): one cell, minus and plus at its ends. While on, it reads "Off at 7:20 PM": the only
+   place the end time is said. The bed counts whole minutes down (0 during the last), so the end is one minute after
+   the count; the shown time only moves when a new report differs by more than a minute.
+7. **Schedule**, a cell of the same height, opens the sheet's Schedule tab.
+8. **Last 24 hours**: the temperature curve (below), always across the full card width at the bottom.
 
-Layout follows the card's own width: one column; from 560 px the dial sits beside the words and controls with the
-strip across the bottom; from 980 px three columns (dial, words and strip, controls), where the strip grows to fill
-the middle column (56 to 150 px). Sections view: 12 columns, minimum 6, automatic rows.
+Layout follows the card's own width: one column; from 560 px the dial sits left of words and controls; from 900 px
+the right side is a two-column grid with the same column edges in every row (words | main button, Fast heat | Sleep,
+how long | schedule), centred to the dial. Sections view: 12 columns, minimum 6, automatic rows.
 
 ### Headlines
 
 | Bed | Headline | Line |
 | --- | --- | --- |
 | Off | Off | next scheduled start, or a missed start after a power cut, or "Runs for N h when you start it" |
-| Just on / rising | Warming up | "84°F now, ready in about 2 min" |
-| Holding | Warm | "100°F now", or "Holding 100°F" without a reading |
-| Above target | Cooling to X | "104°F now" |
-| Fast heat | Fast heat | "113°F now, then back to 100°F", or "On its way to 131°F" |
-| Sleep | Sleep | "104°F now, cooler in steps" |
+| Just on / rising | Warming up | "Ready in about 2 min", "Almost there", or "Just switched on" without a reading |
+| Holding | Warm | "Holding 100°F" |
+| Above target | Cooling to X | "Slowly cooling down" |
+| Fast heat | Fast heat | "Then back to 100°F", or "On its way to 131°F" |
+| Sleep | Sleep | "Cooler in steps" |
 | Trouble | Reconnecting / Off Wi-Fi / No power / Not connected | what to check |
 
 "Warming up" shows only when the target is more than 1.5 °C above the reading, because the thermostat swings about a
@@ -49,18 +52,39 @@ degree while holding.
 | `enabling` | normal, buttons stay live; after 15 s a "Still getting the buttons ready" notice with Try again |
 | `no_controls` | readings stay, buttons disabled, notice with Try again |
 | `reconnecting` | last values, picture and headline softened |
-| `no_wifi`, `no_power`, `offline` | picture grey, no number, no main button and no how-long row (the card gets shorter), unknown values not guessed |
+| `no_wifi`, `no_power`, `offline` | picture grey, "–" for the temperature and target, no main button and no how-long row (the card gets shorter), unknown values not guessed |
 
 Buttons also stay disabled while the climate entity has no value (just after a Home Assistant restart).
 
 Older integrations without some entities: those parts are left out.
+
+## Reading the temperature
+
+On or off, the number comes from the `temperature` sensor (its `measured_at` attribute gives the "At" time); an
+integration without that sensor falls back to `climate.current_temperature`. While off the integration switches the
+bed on for two seconds now and then; the sheet's "Measure while off" sets how often.
+
+## Last 24 hours
+
+One smooth line (monotone, so it never overshoots a reading) with a soft fade under it: heat colour while the bed was
+on, quiet ink while off. `core/day.ts` averages 10-minute slices and keeps the first and last readings exact;
+`core/spline.ts` draws it.
+
+- Height follows the data, over at least 15 °C so a degree of noise stays flat. The highest and lowest readings are
+  labelled at the left. Hairlines at midnight, 6, noon and 18, and "Now" at the right when there is room.
+- Contact lost for under 20 minutes is bridged. Longer breaks the line, with "No power", "Off Wi-Fi" or "No contact"
+  in the gap when it fits.
+- Heat recorded without readings (history from before the sensor) is drawn at the current target; off time without
+  readings is a dotted baseline.
+- The corner says "8 h warm". While pointing or dragging it says that moment ("3:20 AM, 99°F") with a hairline and a
+  dot on the curve, and returns after 8 seconds. Keyboard: arrows 15 minutes, Page keys 1 hour, Home/End.
 
 ## Dial and touch
 
 - Drag from the grip (56 px) or the arc; grabbing the grip off-centre does not make the value jump. The finger is
   followed once per frame, the number steps in whole device degrees, and **one** call is sent on release. A cancelled
   touch puts the old target back.
-- The centre of the dial, minus, plus and the strip let a vertical swipe scroll the page. The open bottom of the arc
+- The centre of the dial, minus, plus and the curve let a vertical swipe scroll the page. The open bottom of the arc
   holds the nearer end.
 - **Scrolling never changes the temperature** (it is a heater): a finger on the arc only sets it by a tap or a
   sideways drag, and a vertical swipe scrolls. The grip stays a direct handle in every direction.
@@ -76,14 +100,15 @@ The device works in whole °C (27 to 55). Calls use Home Assistant's unit. In °
 ## Settings sheet
 
 Tabs: **Schedule** (use it, start time, how long, every day or once, one plain sentence), **Sleep** (a four-step
-staircase and a minus/plus row per step), **Bed** (the controller's own °F/°C, connection, last power cut, Check now).
+staircase and a minus/plus row per step), **Bed** (Measure while off: never or every 5 to 60 minutes; the controller's own °F/°C, connection, last power cut,
+Check now, which also takes a fresh reading).
 HA's unit setting decides what the card shows; the Bed tab's unit only changes the controller.
 
 ## Picture, colour, motion
 
-- The bed and controller are one inline SVG (`src/ui/picture.ts`) in the device's real colours. The controller's green
-  digits show temperature and hours and are dark when off. Glow strength follows the measured temperature; heat ripples
-  appear only while warming.
+- The pad alone is one inline SVG (`src/ui/picture.ts`) in the device's real colours, exactly symmetrical about the
+  dial's axis; digits are centred on the same axis (the unit hangs right). Glow strength follows the measured
+  temperature; heat ripples appear only while warming.
 - Heat colour comes from the theme (`--state-climate-heat-color`), mixed toward the text colour where it marks
   something, so arc and thumb keep 3:1 in light themes. Dimming for bad connections never lowers text or arc.
 - An own picture (card editor) is trimmed, scaled to 512 px and stored as a WebP data URI in the dashboard config.
@@ -95,17 +120,17 @@ HA's unit setting decides what the card shows; the Bed tab's unit only changes t
 - "Then back to X" after Fast heat comes from the Fast heat switch's `returns_to` attribute. Without it (older
   integration, or unknown) the card uses the last target it saw with Fast heat off, and a card opened during Fast heat
   says "On its way to 131°F".
-- History (the strip) is read on first view and again after 10 minutes away; between reads live states are appended.
+- History (the curve) is read on first view and again after 10 minutes away; between reads live states are appended.
 
 ## Source map
 
 | File | Holds |
 | --- | --- |
-| `src/main.ts` | registers the card, editor, dial, strip and toolkit elements |
+| `src/main.ts` | registers the card, editor, dial, curve and toolkit elements |
 | `src/card.ts` | the card's layout and controls |
-| `src/core/` | no DOM: `roles` (entities by translation key, see [contract](../docs/contract.md)), `mat` (one reading of the bed), `words`, `day` (history), `hass` |
+| `src/core/` | no DOM: `roles` (entities by translation key, see [contract](../docs/contract.md)), `mat` (one reading of the bed), `words`, `day` (history and curve), `spline`, `hass` |
 | `src/ui/controller.ts` | follows `hass`, sends calls, keeps history and the clock |
-| `src/ui/dial.ts`, `day.ts`, `picture.ts`, `settings.ts`, `editor.ts` | the parts |
+| `src/ui/dial.ts`, `day.ts`, `hours.ts`, `picture.ts`, `settings.ts`, `editor.ts` | the parts |
 | `test/core.test.ts` | tests of `core/` |
 | `dev/mat.ts`, `dev/harness.ts` | pretend bed and test page scenarios |
 | `dev/pointer.mjs` | real mouse, touch and keyboard tests |
@@ -115,7 +140,7 @@ HA's unit setting decides what the card shows; the Bed tab's unit only changes t
 From `card/`: `NODE_ENV=development npm ci --include=dev`, then
 
 - `npm run typecheck`, `npm test`
-- `npm run build` writes `../custom_components/catmat/www/catmat-card.js` (budget 150 KiB gzipped; about 49)
+- `npm run build` writes `../custom_components/catmat/www/catmat-card.js` (budget 150 KiB gzipped; about 52)
 - `npm run dev` serves the pretend bed at `http://127.0.0.1:4191/`. Query: `state` (see `dev/harness.ts`), `theme`
   (`flat-light`, `flat-dark`, `glass-light`, `glass-dark`), `width`, `text`, `chrome=0`, `refuse=1`, `slow=<ms>`,
   `picture=1`.

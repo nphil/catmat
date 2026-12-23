@@ -33,6 +33,7 @@ cd card && npm ci && npm run typecheck && npm test && npm run build   # card: ty
 - **Never send a start or heat frame except on an explicit user action.** No actuation on startup, reconnect or restore. By
   itself the integration sends only: the status request `55AA070000CC`, the clock `55AA10hhmmCC`, the user's own schedule
   and display unit after a power cut, and the user's own **lower** target after Fast heat. `tests/test_upkeep.py` guards this.
+  The one exception is the two-second look at the temperature, off by default and chosen by the user (`tests/test_looks.py`).
 - Never send a schedule while the mat's clock is wrong (after a power cut it restarts at 00:00).
 - A PUBACK proves nothing. A command worked when a report shows it.
 - Don't connect to the real mat or re-provision it without the owner's approval for that step. The physical controller and the

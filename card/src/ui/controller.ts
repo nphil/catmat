@@ -196,12 +196,18 @@ export class Controller {
         this.waiting.delete(key);
         if (echo() === value) resolve(undefined);
         else send().then(resolve, reject);
+        this.changed();
       };
     });
     this.waiting.set(key, { timer: setTimeout(go, COALESCE_MS), skip, send: go });
     void this.ops.run(key, value, () => work, echo);
     // The older run is replaced by now, so letting it finish changes nothing.
     old?.skip();
+  }
+
+  /** Minus or plus is still being pressed: the target has not been sent yet. */
+  get stepping(): boolean {
+    return this.waiting.has("target");
   }
 
   shown<T>(key: string, real: T): T {
@@ -273,6 +279,10 @@ export class Controller {
 
   displayUnit(unit: "°C" | "°F"): void {
     this.run("unit", unit, () => this.call("select", "select_option", "unit", { option: unit === "°C" ? "celsius" : "fahrenheit" }), () => this.mat?.displayUnit);
+  }
+
+  quickLook(option: string): void {
+    this.run("quickLook", option, () => this.call("select", "select_option", "quickLook", { option }), () => this.mat?.quickLook);
   }
 
   refresh(): void {

@@ -1,4 +1,4 @@
-"""Schedule repeat and display unit selects."""
+"""Schedule repeat, display unit, and how often to measure while the mat is off."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import CatMatConfigEntry
-from .const import DISPLAY_UNIT_OPTIONS, SCHEDULE_REPEAT_OPTIONS
+from .const import DISPLAY_UNIT_OPTIONS, QUICK_LOOK_OPTIONS, SCHEDULE_REPEAT_OPTIONS
 from .entity import CatMatEntity
 from .mat import CatMatDevice
 from .protocol import MatStatus
@@ -48,7 +48,9 @@ SELECTS = (
 async def async_setup_entry(
     hass: HomeAssistant, entry: CatMatConfigEntry, async_add_entities: AddConfigEntryEntitiesCallback
 ) -> None:
-    async_add_entities(CatMatSelect(entry.runtime_data, description) for description in SELECTS)
+    async_add_entities(
+        [*(CatMatSelect(entry.runtime_data, description) for description in SELECTS), CatMatQuickLook(entry.runtime_data)]
+    )
 
 
 class CatMatSelect(CatMatEntity, SelectEntity):
@@ -64,3 +66,25 @@ class CatMatSelect(CatMatEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self.entity_description.set_fn(self._device, option)
+
+
+class CatMatQuickLook(CatMatEntity, SelectEntity):
+    """The mat measures only while it is on. This lets Home Assistant switch it on for two seconds now and then."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_options = list(QUICK_LOOK_OPTIONS)
+
+    def __init__(self, device: CatMatDevice) -> None:
+        super().__init__(device, "quick_look")
+
+    @property
+    def available(self) -> bool:
+        return True
+
+    @property
+    def current_option(self) -> str | None:
+        minutes = self._device.memory.data.look_minutes
+        return next((option for option, value in QUICK_LOOK_OPTIONS.items() if value == minutes), None)
+
+    async def async_select_option(self, option: str) -> None:
+        await self._device.async_set_look(QUICK_LOOK_OPTIONS[option])

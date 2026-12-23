@@ -12,6 +12,7 @@ export type Tab = "schedule" | "sleep" | "bed";
 const TABS = [{ value: "schedule", label: "Schedule" }, { value: "sleep", label: "Sleep" }, { value: "bed", label: "Bed" }];
 const STEPS = ["First hour", "Step 2", "Step 3", "Step 4"];
 const MINUS = "M19,13H5V11H19V13Z", PLUS = "M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z";
+const LOOKS = [{ value: "never", label: "Never" }, { value: "5_min", label: "5" }, { value: "10_min", label: "10" }, { value: "30_min", label: "30" }, { value: "60_min", label: "60 min" }];
 const value = (event: Event): string => (event as CustomEvent<{ value: string }>).detail.value;
 
 function schedulePanel(ctl: Controller, mat: Mat) {
@@ -64,7 +65,13 @@ function sleepPanel(ctl: Controller, mat: Mat) {
 
 function bedPanel(ctl: Controller, mat: Mat) {
   const unit = ctl.shown("unit", mat.displayUnit);
+  const look = ctl.shown("quickLook", mat.quickLook);
   return html`
+    ${ctl.roles.quickLook ? html`<catmat-lu-setting stack heading="Measure while off" detail="Switches the bed on for two seconds to read it"
+      ?busy=${ctl.ops.pending("quickLook")} error=${ctl.ops.error("quickLook")}>
+      <catmat-lu-choice label="Measure while off, every so many minutes" .options=${LOOKS} .value=${live(look ?? "")}
+        ?disabled=${!mat.usable} @lu-change=${(event: Event) => ctl.quickLook(value(event))}></catmat-lu-choice>
+    </catmat-lu-setting>` : nothing}
     ${ctl.roles.unit ? html`<catmat-lu-setting heading="Its own display" ?busy=${ctl.ops.pending("unit")} error=${ctl.ops.error("unit")}>
       <catmat-lu-choice class="units" label="Unit on the bed's display" .options=${[{ value: "°F", label: "°F" }, { value: "°C", label: "°C" }]} .value=${live(unit ?? "")}
         ?disabled=${!mat.usable} @lu-change=${(event: Event) => ctl.displayUnit(value(event) as "°C" | "°F")}></catmat-lu-choice>

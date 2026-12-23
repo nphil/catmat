@@ -83,7 +83,7 @@ def test_a_new_run_does_not_show_the_reading_of_the_last_one(run: Run) -> None:
     assert run.warming[1:] == [True, True, True]
 
 
-def test_a_reading_that_really_did_not_change_counts_after_a_few_seconds(run: Run) -> None:
+def test_a_reading_that_really_did_not_change_counts_from_the_second_report(run: Run) -> None:
     run.feed(37, running=False)
-    run.feed(37, 37, 37)
-    assert run.shown == [None, None, None, 37]
+    run.feed(37, 37)
+    assert run.shown == [None, None, 37]

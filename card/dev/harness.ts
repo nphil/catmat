@@ -38,6 +38,8 @@ const change = (patch: Partial<Bed>): void => {
 const { hass, card } = mountHarness({
   scenarios: {
     off: scene(() => ({})),
+    off_old: scene(() => ({ lookAgo: 58 * 60 })),
+    off_unmeasured: scene(() => ({ lookAgo: null, quickLook: "never" })),
     off_soon: scene(() => ({ start: clock(Date.now() + HOUR / 2) })),
     no_schedule: scene(() => ({ schedule: false })),
     starting: scene(() => on({ measured: null, heating: true })),
@@ -63,7 +65,6 @@ const { hass, card } = mountHarness({
     fake.serviceDelay = Number(params.get("slow") ?? 250);
     fake.onService = (call) => {
       if (params.get("refuse")) throw new Error("The bed did not take the command");
-      if (call.domain === "button") return;
       apply(spec, call.domain, call.service, call.data);
       send();
     };

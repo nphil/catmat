@@ -10,16 +10,20 @@ export const ID: Record<Role, string> = {
   repeat: "select.heated_bed_schedule_repeat", stage1: "number.heated_bed_sleep_stage_1", stage2: "number.heated_bed_sleep_stage_2",
   stage3: "number.heated_bed_sleep_stage_3", stage4: "number.heated_bed_sleep_stage_4", unit: "select.heated_bed_display_unit",
   connection: "sensor.heated_bed_connection", powerCut: "sensor.heated_bed_last_power_cut", connected: "binary_sensor.heated_bed_connected",
-  controls: "binary_sensor.heated_bed_controls_ready", refresh: "button.heated_bed_refresh",
+  controls: "binary_sensor.heated_bed_controls_ready", refresh: "button.heated_bed_refresh", quickLook: "select.heated_bed_quick_look",
 };
 
 /** Entities an older integration does not have yet. */
-const NEW_ROLES: Role[] = ["temperature", "connection", "powerCut"];
+const NEW_ROLES: Role[] = ["temperature", "connection", "powerCut", "quickLook"];
 
 export interface Bed {
   power: boolean;
   target: number;
   measured: number | null;
+  /** The pad's temperature while off, in °C, and the seconds since the bed last looked (null: not yet). */
+  room: number;
+  lookAgo: number | null;
+  quickLook: string;
   heating: boolean;
   fast: boolean;
   /** The target Fast heat goes back to; null when the integration does not know it. */
@@ -41,7 +45,7 @@ export interface Bed {
 }
 
 export const bed = (patch: Partial<Bed> = {}): Bed => ({
-  power: false, target: 38, measured: null, heating: false, fast: false, returnsTo: null, sleep: false, hours: 7, remaining: null,
+  power: false, target: 38, measured: null, room: 21.1, lookAgo: 240, quickLook: "10_min", heating: false, fast: false, returnsTo: null, sleep: false, hours: 7, remaining: null,
   schedule: true, start: "00:00", duration: 8, repeat: "daily", stages: [40, 37, 34, 31], display: "fahrenheit",
   link: "online", cut: null, unit: "°F", old: false, ...patch,
 });
@@ -59,7 +63,7 @@ export interface Row {
   ago: number;
 }
 
-export function states(spec: Bed): Row[] {
+export function states(spec: Bed, now = Date.now()): Row[] {
   const f = spec.unit === "°F";
   const whole = (c: number): number => Math.round(f ? (c * 9) / 5 + 32 : c);
   const fine = (c: number): number => Math.round((f ? (c * 9) / 5 + 32 : c) * 10) / 10;
@@ -74,12 +78,16 @@ export function states(spec: Bed): Row[] {
   };
   const temp = (name: string): Record<string, unknown> => ({ friendly_name: name, unit_of_measurement: spec.unit, device_class: "temperature" });
 
+  // While on the reading is live; while off it is the last short look, if there is a recent one.
+  const measured = spec.power ? spec.measured : spec.lookAgo === null ? null : spec.room;
+  const measuredAt = new Date(now - (spec.power ? 0 : (spec.lookAgo ?? 0)) * 1000).toISOString();
   put("climate", spec.power ? "heat" : "off", {
     friendly_name: "Heated bed", hvac_modes: ["off", "heat"], min_temp: whole(27), max_temp: whole(55), temperature: whole(spec.target),
-    current_temperature: spec.power && spec.measured !== null ? whole(spec.measured) : null,
+    current_temperature: measured === null ? null : whole(measured),
     hvac_action: !spec.power ? "off" : spec.heating ? "heating" : "idle",
   });
-  put("temperature", spec.power && spec.measured !== null ? fine(spec.measured) : null, temp("Temperature"));
+  put("temperature", measured === null ? null : fine(measured), measured === null ? temp("Temperature") : { ...temp("Temperature"), measured_at: measuredAt });
+  put("quickLook", spec.quickLook, { options: ["never", "5_min", "10_min", "30_min", "60_min"] });
   put("fast", spec.fast ? "on" : "off", spec.returnsTo === null || spec.old ? {} : { returns_to: spec.returnsTo });
   put("sleep", spec.sleep ? "on" : "off");
   put("timer", spec.hours, { unit_of_measurement: "h" });
@@ -110,7 +118,9 @@ export function apply(spec: Bed, domain: string, service: string, data: Record<s
     spec.measured = null;
     spec.heating = true;
   };
-  if (domain === "climate" && service === "set_hvac_mode") {
+  if (domain === "button") {
+    spec.lookAgo = 0;
+  } else if (domain === "climate" && service === "set_hvac_mode") {
     if (data.hvac_mode === "heat") start();
     else Object.assign(spec, { power: false, fast: false, returnsTo: null, sleep: false, measured: null, heating: false, remaining: null });
   } else if (domain === "climate") {
@@ -140,33 +150,73 @@ export function apply(spec: Bed, domain: string, service: string, data: Record<s
     else if (role) spec.stages[Number(role.slice(-1)) - 1] = fromUnit(value);
   } else if (domain === "time") spec.start = String(data.time).slice(0, 5);
   else if (domain === "select") {
-    if (role === "repeat") spec.repeat = data.option as Bed["repeat"];
+    if (role === "quickLook") spec.quickLook = String(data.option);
+    else if (role === "repeat") spec.repeat = data.option as Bed["repeat"];
     else spec.display = data.option as Bed["display"];
   }
 }
 
 const HOUR = 3_600_000;
 
-/** Recorder rows for the last day: a night run, a power cut around noon and, when the bed is on, the run now. */
+/** Recorder rows for the last day. Every night the schedule runs from midnight to 8 AM at 100 °F, the pad cools for
+ * 40 minutes and lies at room temperature; a power cut from 5 to 7 PM and two one-minute gaps in contact. When the
+ * bed is on now, or cannot be reached now, the rows end that way. */
 export function dayRows(spec: Bed, now: number): Record<string, { s: string; lu: number }[]> {
-  const rows: Record<string, { s: string; lu: number }[]> = { [ID.climate]: [], [ID.temperature]: [], [ID.connection]: [] };
-  const at = (hoursAgo: number): number => (now - hoursAgo * HOUR) / 1000;
-  const push = (role: Role, hoursAgo: number, s: string): void => { rows[ID[role]]!.push({ s, lu: at(hoursAgo) }); };
+  type Event = { at: number; role: Role; s: string };
+  const events: Event[] = [];
   const show = (c: number): string => String(Math.round(spec.unit === "°F" ? (c * 9) / 5 + 32 : c));
-  push("climate", 24.2, "off");
-  push("temperature", 24.2, "unknown");
-  push("connection", 24.2, "online");
-  push("climate", 19, "heat");
-  [[18.98, 26], [18.95, 31], [18.9, 36], [18.85, 38], [15, 37], [13, 38]].forEach(([h, c]) => push("temperature", h!, show(c!)));
-  push("climate", 11, "off");
-  push("temperature", 11, "unknown");
-  push("connection", 7, "no_power");
-  push("climate", 7, "unavailable");
-  push("connection", 5.5, "online");
-  push("climate", 5.5, "off");
-  if (spec.power) {
-    push("climate", 0.6, "heat");
-    [[0.58, 24], [0.55, 30], [0.5, 34], [0.4, spec.measured ?? 36]].forEach(([h, c]) => push("temperature", h!, show(c!)));
+  const F = (f: number): string => show(((f - 32) * 5) / 9);
+  const climate = (at: number, s: string): void => { events.push({ at, role: "climate", s }); };
+  const reading = (at: number, s: string): void => { events.push({ at, role: "temperature", s }); };
+  const link = (at: number, s: string): void => { events.push({ at, role: "connection", s }); };
+
+  const start = now - 25 * HOUR;
+  climate(start, "off");
+  reading(start, F(70));
+  link(start, "online");
+  for (const back of [2, 1, 0]) {
+    const midnight = new Date(now);
+    midnight.setDate(midnight.getDate() - back);
+    midnight.setHours(0, 0, 0, 0);
+    const at = (hour: number, minute = 0): number => midnight.getTime() + (hour * 60 + minute) * 60_000;
+    climate(at(0), "heat");
+    [79, 90, 100].forEach((f, i) => reading(at(0, 1 + i), F(f)));
+    for (let m = 30; m < 480; m += 20) reading(at(0, m), F([99, 100, 101, 100][(m / 10) % 4]!));
+    climate(at(8), "off");
+    for (let m = 5; m <= 40; m += 5) reading(at(8, m), F(Math.round(70 + 30 * Math.exp(-m / 13))));
+    for (let h = 10; h < 24; h += 2) reading(at(h, 10), F([70, 71, 70, 69][(h / 2) % 4]!));
+    for (const [hour, minute] of [[10, 30], [21, 0]] as const) {
+      link(at(hour, minute), "offline");
+      climate(at(hour, minute), "unavailable");
+      link(at(hour, minute + 1), "online");
+      climate(at(hour, minute + 1), "off");
+    }
+    link(at(17), "no_power");
+    climate(at(17), "unavailable");
+    reading(at(17), "unavailable");
+    link(at(19), "online");
+    climate(at(19), "off");
+    reading(at(19, 1), F(70));
   }
+
+  const gone = spec.link === "no_wifi" || spec.link === "no_power" || spec.link === "offline";
+  const since = spec.power ? now - 0.6 * HOUR : gone ? now - 2 * HOUR : now;
+  const past = events.filter((event) => event.at < since).sort((a, b) => a.at - b.at);
+  events.length = 0;
+  if (spec.power) {
+    climate(since, "heat");
+    const c = spec.measured ?? 36;
+    reading(since + 60_000, show(Math.min(c, 26)));
+    reading(since + 120_000, show(Math.min(c, 32)));
+    reading(since + 200_000, show(c));
+  } else if (gone) {
+    link(since, spec.link);
+    climate(since, "unavailable");
+    reading(since, "unavailable");
+  }
+
+  const rows: Record<string, { s: string; lu: number }[]> = { [ID.climate]: [], [ID.temperature]: [], [ID.connection]: [] };
+  for (const { at, role, s } of [...past, ...events]) rows[ID[role]]!.push({ s, lu: at / 1000 });
+  if (spec.old) rows[ID.temperature] = [];
   return rows;
 }

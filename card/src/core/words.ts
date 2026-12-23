@@ -18,21 +18,26 @@ export function say(hass: Hass, mat: Mat, now: number, backC: number | null): Sa
 
 function sayOn(mat: Mat, backC: number | null): Said {
   const { unit, measuredC, targetC } = mat;
-  const measured = measuredC === null ? null : tempText(measuredC, unit);
   if (mat.fast) {
-    if (backC === null) return { headline: "Fast heat", line: `On its way to ${tempText(MAX_C, unit)}` };
-    const back = tempText(backC, unit);
-    return { headline: "Fast heat", line: measured ? `${measured} now, then back to ${back}` : `Then back to ${back}` };
+    return { headline: "Fast heat", line: backC === null ? `On its way to ${tempText(MAX_C, unit)}` : `Then back to ${tempText(backC, unit)}` };
   }
-  if (mat.sleep) return { headline: "Sleep", line: measured ? `${measured} now, cooler in steps` : "Cooler in steps" };
+  if (mat.sleep) return { headline: "Sleep", line: "Cooler in steps" };
   if (warming(mat)) {
     if (measuredC === null || targetC === null) return { headline: "Warming up", line: "Just switched on" };
     const minutes = minutesToTarget(measuredC, targetC);
-    return { headline: "Warming up", line: `${measured} now, ${minutes === 0 ? "almost there" : `ready in about ${minutes} min`}` };
+    return { headline: "Warming up", line: minutes === 0 ? "Almost there" : `Ready in about ${minutes} min` };
   }
-  if (measuredC !== null && targetC !== null && measuredC - targetC > 1.5) return { headline: `Cooling to ${tempText(targetC, unit)}`, line: `${measured} now` };
-  const holding = targetC === null ? "" : `Holding ${tempText(targetC, unit)}`;
-  return { headline: "Warm", line: measured ? `${measured} now` : holding };
+  if (measuredC !== null && targetC !== null && measuredC - targetC > 1.5) return { headline: `Cooling to ${tempText(targetC, unit)}`, line: "Slowly cooling down" };
+  return { headline: "Warm", line: targetC === null ? "" : `Holding ${tempText(targetC, unit)}` };
+}
+
+/** A reading this old no longer counts as now. */
+const NOW_FOR_MS = 15 * 60_000;
+
+/** The caption under the dial's temperature. */
+export function measuredText(hass: Hass, mat: Mat, now: number): string {
+  if (mat.measuredC === null) return "Not measured yet";
+  return mat.measuredAt !== null && now - mat.measuredAt > NOW_FOR_MS ? `At ${clockText(hass, mat.measuredAt)}` : "Now";
 }
 
 function sayOff(hass: Hass, mat: Mat, now: number): Said {

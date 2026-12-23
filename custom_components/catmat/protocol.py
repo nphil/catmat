@@ -267,6 +267,23 @@ def clock_jumps_schedule(status: MatStatus, now: datetime) -> bool:
     return (start - first) % 1440 <= (last - first) % 1440
 
 
+def _minutes_since_start(status: MatStatus) -> int:
+    """On the mat's own clock, since the last time of day the schedule starts at."""
+    mat = status.clock_hour * 60 + status.clock_minute
+    return (mat - status.schedule_start_hour * 60 - status.schedule_start_minute) % 1440
+
+
+def schedule_is_near(status: MatStatus) -> bool:
+    """Within two minutes of the scheduled start. Stopping the mat then could cost the whole run."""
+    return status.schedule_enabled and (_minutes_since_start(status) + 2) % 1440 <= 4
+
+
+def schedule_is_on(status: MatStatus) -> bool:
+    """Inside the scheduled hours."""
+    minutes = status.schedule_duration_hours * 60 + status.schedule_duration_minutes
+    return status.schedule_enabled and _minutes_since_start(status) < minutes
+
+
 # --------------------------------------------------------------------------------------------
 # Identity: names derived from the mat's Wi-Fi MAC
 # --------------------------------------------------------------------------------------------

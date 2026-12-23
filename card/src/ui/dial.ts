@@ -1,13 +1,15 @@
-// The round temperature dial with the bed inside. The arc is solid up to the measured temperature and hollow from
-// there to the target; the thumb is the target. The finger's path is never stepped: the grip moves freely, painted
-// once per frame, snaps to a whole degree on release and sends once per gesture. The centre scrolls the page.
+// The round temperature dial with the bed's pad inside. The big number is the bed's temperature now; the target sits
+// between minus and plus and takes the big number's place only while it is being set. The arc is solid up to the
+// measured temperature and hollow from there to the target; the thumb is the target. The finger's path is never
+// stepped: the grip moves freely, painted once per frame, snaps to a whole degree on release and sends once per
+// gesture. The centre scrolls the page.
 import { LitElement, css, html, nothing, svg, type PropertyValues, type TemplateResult } from "lit";
 import { fireHaptic } from "lucent-ha";
 import { fromC, type Unit } from "../core/hass.ts";
 import { MAX_C, MIN_C } from "../core/mat.ts";
 import { pictureStyles } from "./picture.ts";
 
-const WIDTH = 300, HEIGHT = 262, CX = 150, CY = 144, R = 132, START = 159, SWEEP = 222;
+const WIDTH = 300, HEIGHT = 262, BUTTONS_Y = 240, CX = 150, CY = 144, R = 132, START = 159, SWEEP = 222;
 const STEP = SWEEP / (MAX_C - MIN_C);
 const degreesOf = (celsius: number): number => (Math.min(MAX_C, Math.max(MIN_C, celsius)) - MIN_C) * STEP;
 const point = (degrees: number): string => {
@@ -33,7 +35,8 @@ interface Drag {
 export class CatmatDial extends LitElement {
   static properties = {
     value: { attribute: false }, measured: { attribute: false }, unit: { attribute: false }, on: { type: Boolean, reflect: true },
-    disabled: { type: Boolean, reflect: true }, pending: { type: Boolean }, error: { attribute: false }, art: { attribute: false },
+    disabled: { type: Boolean, reflect: true }, pending: { type: Boolean }, stepping: { type: Boolean }, caption: { attribute: false },
+    error: { attribute: false }, art: { attribute: false },
   };
   /** Target in the bed's whole °C. */
   declare value: number | null;
@@ -42,6 +45,10 @@ export class CatmatDial extends LitElement {
   declare on: boolean;
   declare disabled: boolean;
   declare pending: boolean;
+  /** Minus or plus is still being pressed. */
+  declare stepping: boolean;
+  /** When the shown temperature was read. */
+  declare caption: string;
   declare error: string;
   declare art: TemplateResult | typeof nothing;
 
@@ -61,6 +68,8 @@ export class CatmatDial extends LitElement {
     this.on = false;
     this.disabled = false;
     this.pending = false;
+    this.stepping = false;
+    this.caption = "";
     this.error = "";
     this.art = nothing;
   }
@@ -204,17 +213,23 @@ export class CatmatDial extends LitElement {
 
   private shownC: number | null = null;
 
-  /** Draws the arc, thumb and number for a target position (the value's own, or the finger's during a drag). */
+  /** Draws the arc, thumb and numbers for a target position (the value's own, or the finger's during a drag). */
   private paint(degrees = degreesOf(this.value ?? MIN_C)): void {
     const root = this.renderRoot;
     const known = this.value !== null;
     const celsius = known ? MIN_C + Math.round(degrees / STEP) : null;
     this.shownC = celsius;
-    const number = celsius === null ? "–" : String(fromC(celsius, this.unit));
+    const target = celsius === null ? "" : String(fromC(celsius, this.unit));
+    const setting = known && (this.drag !== null || this.stepping);
+    this.toggleAttribute("setting", setting);
+    const number = setting ? target : this.measured === null ? "–" : String(fromC(this.measured, this.unit));
     root.querySelector(".digits")!.textContent = number;
+    root.querySelector<HTMLElement>(".unit")!.hidden = number === "–";
+    root.querySelector(".when")!.textContent = setting ? "Target" : this.caption;
+    root.querySelector(".aim strong")!.textContent = known ? `${target}${this.unit}` : "–";
     const grip = root.querySelector(".grip")!;
-    grip.setAttribute("aria-valuenow", celsius === null ? "" : number);
-    grip.setAttribute("aria-valuetext", celsius === null ? "unknown" : `${number} ${this.unit}`);
+    grip.setAttribute("aria-valuenow", target);
+    grip.setAttribute("aria-valuetext", known ? `${target} ${this.unit}` : "unknown");
     for (const rotor of root.querySelectorAll<SVGElement | HTMLElement>(".rotor")) rotor.style.transform = `rotate(${degrees + START}deg)`;
 
     const measured = this.on && this.measured !== null && known ? degreesOf(this.measured) : null;
@@ -269,10 +284,11 @@ export class CatmatDial extends LitElement {
         <div class="orbit rotor"><div class="grip" role="slider" tabindex=${this.disabled || this.value === null ? -1 : 0} aria-label="Target temperature"
           aria-valuemin=${fromC(MIN_C, unit)} aria-valuemax=${fromC(MAX_C, unit)} aria-disabled=${String(this.disabled)}
           ?hidden=${this.value === null} @keydown=${this.key}></div></div>
-        <div class="readout" aria-hidden="true">
-          <div class="number"><span class="digits"></span>${this.value === null ? nothing : html`<span class="unit">${unit}</span>`}</div>
-          <span class="caption">Target${this.pending ? html`<span class="sending"></span>` : nothing}</span>
+        <div class="readout" ?data-old=${this.caption !== "Now"}>
+          <div class="number"><span class="sr">Bed temperature </span><span class="digits"></span><span class="unit">${unit}</span></div>
+          <div class="when"></div>
         </div>
+        <div class="aim" aria-hidden="true"><span>Target <strong></strong>${this.pending ? html`<i class="sending"></i>` : nothing}</span></div>
         ${[-1, 1].map((by) => this.stepButton(by as 1 | -1))}
       </div>
       ${this.error ? html`<p class="error" role="alert">${this.error}</p>` : nothing}
@@ -295,7 +311,7 @@ export class CatmatDial extends LitElement {
       :host { display: block; min-width: 0; }
       .dial { margin-inline: auto; width: min(100%, var(--catmat-dial, 340px)); container-type: inline-size; }
       /* Not on the arc itself: Chrome ignores touch-action on an SVG path. Vertical swipes scroll, sideways ones are ours. */
-      .gauge { position: relative; aspect-ratio: ${WIDTH} / ${HEIGHT}; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+      .gauge { position: relative; aspect-ratio: ${WIDTH} / ${HEIGHT}; margin-bottom: max(0px, var(--lu-target) / 2 - ${((HEIGHT - BUTTONS_Y) / WIDTH) * 100}cqi); touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
       .gauge > svg { display: block; width: 100%; height: 100%; overflow: visible; }
       .track, .arc, .hit { fill: none; stroke-linecap: round; pointer-events: none; }
       .track { stroke: var(--lu-track-off); stroke-width: 13; }
@@ -311,7 +327,9 @@ export class CatmatDial extends LitElement {
       :host(:not([on])) .thumb { stroke: var(--catmat-quiet); }
       .halo { fill: var(--catmat-heat); opacity: 0; }
       :host([dragging]) .halo { opacity: 0.22; }
-      .art { position: absolute; left: 14%; right: 14%; top: 11%; height: 53%; pointer-events: none; opacity: var(--catmat-art-dim, 1); }
+      /* The pad is 60% of the dial wide; its margins to the arc and to the number match the number's to the buttons. */
+      .art { position: absolute; left: 20%; right: 20%; top: ${(46 / HEIGHT) * 100}%; pointer-events: none; opacity: var(--catmat-art-dim, 1); }
+      .art:has(img) { left: 25%; right: 25%; height: ${(84 / HEIGHT) * 100}%; }
       .glow { position: absolute; inset: -6% -4%; border-radius: 50%; background: radial-gradient(closest-side, var(--catmat-heat-light), transparent); }
       .art img { position: relative; display: block; width: 100%; height: 100%; object-fit: contain; }
       .art img.cover { object-fit: cover; border-radius: var(--lu-radius-tile); }
@@ -321,17 +339,24 @@ export class CatmatDial extends LitElement {
       .grip:focus-visible { outline: 3px solid var(--lu-ink); outline-offset: -6px; }
       :host([disabled]) :is(.hit, .grip) { pointer-events: none; }
       :host([dragging]) .gauge { cursor: grabbing; }
-      .readout { position: absolute; left: 0; right: 0; top: 63%; text-align: center; pointer-events: none; }
-      .number { display: flex; justify-content: center; align-items: flex-start; font-size: 17cqi; font-weight: 600; line-height: 1.05; font-variant-numeric: tabular-nums; }
-      .unit { font-size: 0.42em; margin: 0.24em 0 0 0.18em; font-weight: 500; }
-      :host(:not([on])) .number { color: var(--lu-ink-2); }
-      :host([dragging]) .number { color: var(--catmat-heat); }
-      .caption { display: inline-flex; align-items: center; justify-content: center; position: relative; font-size: var(--lu-type-label); line-height: 1.3; color: var(--lu-ink-2); }
-      .sending { position: absolute; left: calc(100% + 6px); width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: appear 0s 400ms both; }
-      .step { position: absolute; top: ${(232 / HEIGHT) * 100}%; translate: -50% -50%; display: grid; place-items: center; width: var(--lu-target); height: var(--lu-target); padding: 0; border: 1px solid var(--lu-edge-raised); border-radius: 50%; color: var(--lu-ink); background: var(--lu-glass-raised); box-shadow: var(--lu-highlight-rest); cursor: pointer; touch-action: manipulation; }
+      .readout { position: absolute; left: 0; right: 0; top: ${(125 / HEIGHT) * 100}%; text-align: center; pointer-events: none; }
+      /* Only the digits are centred; the unit hangs to their right. */
+      .number { position: relative; display: inline-block; font-size: 17cqi; font-weight: 600; line-height: 1.16; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+      .unit { position: absolute; left: 100%; top: 0.34em; margin-left: 0.14em; font-size: 0.4em; font-weight: 500; line-height: 1; letter-spacing: 0; }
+      .unit[hidden] { display: none; }
+      .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+      .readout[data-old] .number { color: var(--lu-ink-2); }
+      :host([setting]) .readout .number { color: var(--catmat-heat); }
+      .when { font-size: var(--lu-type-label); line-height: 1.3; color: var(--lu-ink-2); font-variant-numeric: tabular-nums; }
+      .aim { position: absolute; left: 0; right: 0; top: ${(BUTTONS_Y / HEIGHT) * 100}%; translate: 0 -50%; text-align: center; font-size: var(--lu-type-label); line-height: 1.3; color: var(--lu-ink-2); pointer-events: none; }
+      .aim span { position: relative; white-space: nowrap; }
+      .aim strong { margin-left: 0.2em; font-size: var(--lu-type-body); font-weight: 650; color: var(--lu-ink); font-variant-numeric: tabular-nums; }
+      .sending { position: absolute; left: 50%; top: calc(100% + 3px); width: 12px; height: 12px; margin-left: -6px; box-sizing: border-box; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: appear 0s 400ms both; }
+      .step { position: absolute; top: ${(BUTTONS_Y / HEIGHT) * 100}%; translate: -50% -50%; display: grid; place-items: center; width: var(--lu-target); height: var(--lu-target); padding: 0; border: 1px solid var(--lu-edge-raised); border-radius: 50%; color: var(--lu-ink); background: var(--lu-glass-raised); box-shadow: var(--lu-highlight-rest); cursor: pointer; touch-action: manipulation; }
       .step svg { width: 24px; height: 24px; fill: currentColor; }
-      .minus { left: ${((CX + R * Math.cos((START * Math.PI) / 180)) / WIDTH) * 100 + 1}%; }
-      .plus { left: ${((CX - R * Math.cos((START * Math.PI) / 180)) / WIDTH) * 100 - 1}%; }
+      /* Mirror images about the axis, under the arc's ends; never past the dial's own edge. */
+      .minus { left: max(var(--lu-target) / 2, ${((CX + R * Math.cos((START * Math.PI) / 180)) / WIDTH) * 100 + 1}%); }
+      .plus { left: min(100% - var(--lu-target) / 2, ${((CX - R * Math.cos((START * Math.PI) / 180)) / WIDTH) * 100 - 1}%); }
       .step:active:not(:disabled) { background: var(--lu-material-press-wash); scale: var(--lu-scale-pressed); }
       .step:disabled { opacity: var(--lu-material-disabled-opacity); cursor: not-allowed; }
       .step:focus-visible { outline: 3px solid var(--lu-ink); outline-offset: 2px; }
@@ -342,8 +367,7 @@ export class CatmatDial extends LitElement {
         .sending { animation: appear 0s 400ms both, spin 0.9s linear infinite; }
         :host(:not([dragging])) .rotor { transition: transform 160ms var(--lu-ease); }
         :host(:not([dragging])) .arc { transition: stroke-dasharray 160ms var(--lu-ease), stroke-dashoffset 160ms var(--lu-ease); }
-        .number, .halo { transition: color 120ms ease, opacity 140ms ease, scale 180ms var(--lu-ease); }
-        :host([dragging]) .number { scale: 1.07; }
+        .number, .halo { transition: color 120ms ease, opacity 140ms ease; }
       }
       @keyframes spin { to { rotate: 1turn; } }
       @media (forced-colors: active) { .step { border-color: ButtonText; } .done, .ahead, .quiet { stroke: Highlight; } }

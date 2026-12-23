@@ -37,8 +37,12 @@ export interface Mat {
   power: boolean;
   heating: boolean;
   targetC: number | null;
-  /** Null while off and for the first seconds of a run. */
+  /** The bed's temperature: live while on, from a short look while off. Null without a recent reading. */
   measuredC: number | null;
+  /** When that reading was taken, when the integration says. */
+  measuredAt: number | null;
+  /** How often it looks while off; null when the integration cannot. */
+  quickLook: string | null;
   /** The target after Fast heat, when the integration says (`returns_to` on its switch). */
   returnsToC: number | null;
   /** Null when the integration has no such switch. */
@@ -88,12 +92,14 @@ export function readMat(hass: Hass, roles: Roles): Mat {
     return value === null ? null : toC(value, String(state?.attributes.unit_of_measurement ?? unit));
   };
   let measuredC: number | null = null;
-  if (power) {
-    if (roles.temperature) measuredC = reading(read(hass, roles, "temperature"));
-    else {
-      const current = num(attr.current_temperature);
-      measuredC = current === null ? null : toC(current, unit);
-    }
+  let measuredAt = NaN;
+  if (roles.temperature) {
+    const sensor = read(hass, roles, "temperature");
+    measuredC = reading(sensor);
+    if (typeof sensor?.attributes.measured_at === "string") measuredAt = Date.parse(sensor.attributes.measured_at);
+  } else {
+    const current = num(attr.current_temperature);
+    measuredC = current === null ? null : toC(current, unit);
   }
 
   const remaining = read(hass, roles, "remaining");
@@ -120,6 +126,8 @@ export function readMat(hass: Hass, roles: Roles): Mat {
     heating: power && attr.hvac_action === "heating",
     targetC: target === null ? null : Math.round(toC(target, unit)),
     measuredC,
+    measuredAt: Number.isFinite(measuredAt) ? measuredAt : null,
+    quickLook: read(hass, roles, "quickLook")?.state ?? null,
     returnsToC: num(read(hass, roles, "fast")?.attributes.returns_to),
     fast: onOff(read(hass, roles, "fast")),
     sleep: onOff(read(hass, roles, "sleep")),

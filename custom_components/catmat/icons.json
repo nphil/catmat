@@ -58,6 +58,9 @@
           "celsius": "mdi:temperature-celsius",
           "fahrenheit": "mdi:temperature-fahrenheit"
         }
+      },
+      "quick_look": {
+        "default": "mdi:thermometer-lines"
       }
     },
     "sensor": {

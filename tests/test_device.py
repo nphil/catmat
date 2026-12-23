@@ -25,7 +25,12 @@ from custom_components.catmat.shared import async_get_broker
 from .conftest import ADDRESS, MAC, bring_online, call, make_entry, until
 from .fake_mqtt import QUERY, FakeMat
 
-ALWAYS_THERE = {"sensor.mat_connection", "sensor.mat_last_power_cut", "binary_sensor.mat_connected"}
+ALWAYS_THERE = {
+    "sensor.mat_connection",
+    "sensor.mat_last_power_cut",
+    "binary_sensor.mat_connected",
+    "select.mat_measure_while_off",
+}
 ALL_ENTITIES = ALWAYS_THERE | {
     "climate.mat",
     "switch.mat_fast_heat",
@@ -42,6 +47,7 @@ ALL_ENTITIES = ALWAYS_THERE | {
     "time.mat_schedule_start",
     "select.mat_schedule_repeat",
     "select.mat_display_unit",
+    "select.mat_measure_while_off",
     "binary_sensor.mat_connected",
     "binary_sensor.mat_controls_ready",
     "button.mat_refresh",
@@ -82,7 +88,7 @@ async def test_translation_keys_are_what_the_card_looks_up(hass, entry) -> None:
     assert keys == {
         "mat", "fast_heat", "sleep_mode", "schedule", "timer", "timer_remaining", "temperature", "schedule_start",
         "schedule_duration", "schedule_repeat", "sleep_stage_1", "sleep_stage_2", "sleep_stage_3", "sleep_stage_4",
-        "display_unit", "connection", "last_power_cut", "connected", "controls_ready", "refresh",
+        "display_unit", "quick_look", "connection", "last_power_cut", "connected", "controls_ready", "refresh",
     }  # fmt: skip
 
 
