@@ -181,7 +181,9 @@ class FakeMat(MqttClient):
         self.refuses: set[int] = set()  # opcodes it does not obey
         self.running = False
         self.target = 38
-        self.measured = 25
+        self.measured = 25  # what it says
+        self.true: int | None = None  # what it would measure; it only does so while it is on, one degree per report
+        self.flickers = False
         self.fahrenheit = False
         self.fast_heat = False
         self.sleep = False
@@ -261,6 +263,10 @@ class FakeMat(MqttClient):
         self.schedule = [0] * 6
 
     def frame(self) -> bytes:
+        if self.running and self.true is not None:
+            self.measured += (self.true > self.measured) - (self.true < self.measured)
+            if self.flickers:
+                self.true = 43 - self.true  # 21 and 22 in turn
         return bytes(
             [0xAA, 0x55, 0x01, int(self.running), self.target, self.measured, int(self.fahrenheit),
              int(self.fast_heat), int(self.sleep), *self.timer, *self.clock, *self.stages, *self.schedule, 0xCC]

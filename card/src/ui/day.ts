@@ -1,22 +1,26 @@
-// The last 24 hours as one strip he drags: warm time as a filled shape (taller is warmer), no power or no
-// connection as hatched gaps, the sum at the end and the moment under the finger on the line below. It goes back to
-// now after a few seconds. Sideways drags belong to the strip, up and down scroll the page.
+// The last 24 hours as one temperature curve he can point at: the heat colour while the bed was on, quiet ink while
+// off, a break with its word where contact was lost, and the sum in the corner. While he points or drags, the corner
+// tells that moment instead; it goes back to now after a few seconds. Sideways drags belong to the curve, up and down
+// scroll the page.
 import { LitElement, css, html, nothing, svg, type PropertyValues } from "lit";
 import { fireHaptic } from "lucent-ha";
-import { DAY_MS, stretchAt, stretches, warmMs, type Kind, type Series, type Stretch } from "../core/day.ts";
-import { clockText, durationText, tempText, type Hass, type Unit } from "../core/hass.ts";
-import { MAX_C, MIN_C } from "../core/mat.ts";
+import { DAY_MS, curve, momentAt, stretches, warmMs, type Curve, type Kind, type Lost, type Series, type Stretch } from "../core/day.ts";
+import { clockText, durationText, fromC, tempText, type Hass, type Unit } from "../core/hass.ts";
+import { spline, type Spline } from "../core/spline.ts";
 
 const BACK_TO_NOW_MS = 8_000;
 const KEY_STEP_MS = 15 * 60_000;
 const WORDS: Record<Kind, string> = { warm: "warm", off: "off", no_power: "no power", no_wifi: "no Wi-Fi", offline: "not connected" };
-
-const height = (tempC: number | null): number => (tempC === null ? 55 : 30 + 70 * Math.min(1, Math.max(0, (tempC - MIN_C) / (MAX_C - MIN_C))));
+const BREAKS: Record<Exclude<Lost, null>, string> = { no_power: "No power", no_wifi: "Off Wi-Fi", offline: "No contact" };
+/** The plot in its own 1000 by 100 units: the line lives between TOP and BOTTOM, the two labels outside. */
+const TOP = 20, BOTTOM = 78;
+/** A flat day is not noise made large. */
+const MIN_SPAN_C = 15;
 
 export class CatmatDay extends LitElement {
   static properties = {
     series: { attribute: false }, revision: { attribute: false }, hass: { attribute: false }, unit: { attribute: false },
-    sensorUnit: { attribute: false }, now: { attribute: false },
+    sensorUnit: { attribute: false }, targetC: { attribute: false }, now: { attribute: false },
   };
   declare series: Series | null;
   declare revision: number;
@@ -24,9 +28,14 @@ export class CatmatDay extends LitElement {
   declare unit: Unit;
   /** The unit the recorder stored temperatures in. */
   declare sensorUnit: string;
+  declare targetC: number | null;
   declare now: number;
 
   private list: Stretch[] = [];
+  private drawn: Curve = { runs: [], breaks: [], quiet: [], warm: [] };
+  private lines: Spline[] = [];
+  /** The lowest and highest reading drawn, and the range of the plot. */
+  private range: { min: number; max: number; low: number; high: number } | null = null;
   /** The moment under the finger; null follows now. */
   private at: number | null = null;
   private drag: { id: number; x: number; y: number; held: boolean } | null = null;
@@ -41,12 +50,29 @@ export class CatmatDay extends LitElement {
     this.hass = undefined;
     this.unit = "°C";
     this.sensorUnit = "°C";
+    this.targetC = null;
     this.now = 0;
   }
 
   protected willUpdate(changed: PropertyValues<this>): void {
-    if (!changed.has("series") && !changed.has("revision") && !changed.has("now") && !changed.has("sensorUnit")) return;
-    this.list = this.series ? stretches(this.series, this.now - DAY_MS, this.now, this.sensorUnit) : [];
+    if (!(["series", "revision", "now", "sensorUnit", "targetC"] as const).some((key) => changed.has(key))) return;
+    const from = this.now - DAY_MS;
+    this.list = this.series ? stretches(this.series, from, this.now, this.sensorUnit) : [];
+    this.drawn = this.series ? curve(this.list, from, this.now, this.targetC) : { runs: [], breaks: [], quiet: [], warm: [] };
+    let min = Infinity, max = -Infinity;
+    for (const run of this.drawn.runs) for (const { c } of run) { min = Math.min(min, c); max = Math.max(max, c); }
+    const spare = Math.max(0, MIN_SPAN_C - (max - min)) / 2;
+    this.range = min > max ? null : { min, max, low: min - spare, high: max + spare };
+    this.lines = this.drawn.runs.map((run) => spline(run.map(({ at, c }) => [this.x1000(at), this.y(c)])));
+  }
+
+  private x1000(at: number): number {
+    return ((at - (this.now - DAY_MS)) / DAY_MS) * 1000;
+  }
+
+  private y(celsius: number): number {
+    const { low, high } = this.range!;
+    return TOP + ((high - celsius) / (high - low)) * (BOTTOM - TOP);
   }
 
   disconnectedCallback(): void {
@@ -60,38 +86,49 @@ export class CatmatDay extends LitElement {
 
   private momentText(at: number | null): string {
     if (!this.series || !this.hass) return "";
-    const moment = at ?? this.now;
-    const stretch = stretchAt(this.list, moment);
+    const moment = momentAt(this.list, this.drawn, at ?? this.now);
     const when = at === null ? "Now" : clockText(this.hass, at);
-    if (!stretch) return `${when}, no record`;
-    const what = stretch.kind === "warm" && stretch.tempC !== null ? tempText(stretch.tempC, this.unit) : WORDS[stretch.kind];
+    const what = moment.tempC !== null ? tempText(moment.tempC, this.unit) : moment.kind ? WORDS[moment.kind] : "no record";
     return `${when}, ${what}`;
+  }
+
+  private sum(): string {
+    if (!this.series) return "";
+    const warm = warmMs(this.list);
+    return warm < 60_000 ? "Not warm" : `${durationText(warm)} warm`;
   }
 
   private paint(): void {
     const root = this.renderRoot;
-    const told = this.momentText(this.at);
+    const pointing = this.series !== null && this.at !== null;
     const at = this.at ?? this.now;
-    const percent = ((at - (this.now - DAY_MS)) / DAY_MS) * 100;
+    const x = this.x1000(at);
     const cursor = root.querySelector<HTMLElement>(".cursor")!;
-    cursor.style.left = `${percent}%`;
-    // Only while he is pointing at a moment; "now" is the right end.
-    cursor.hidden = !this.series || this.at === null;
-    root.querySelector(".told span")!.textContent = told;
-    const track = root.querySelector(".track")!;
-    track.setAttribute("aria-valuenow", String(Math.round((percent / 100) * 1440)));
-    track.setAttribute("aria-valuetext", told || "Loading");
+    const dot = root.querySelector<HTMLElement>(".dot")!;
+    cursor.style.left = dot.style.left = `${x / 10}%`;
+    cursor.hidden = !pointing;
+    const line = pointing ? this.lines.find((l) => x >= l.first && x <= l.last) : undefined;
+    dot.hidden = !line;
+    if (line) {
+      dot.style.top = `${line.at(x)}%`;
+      dot.toggleAttribute("data-on", this.drawn.warm.some((s) => at >= s.from && at <= s.to));
+    }
+    const told = this.momentText(this.at);
+    root.querySelector(".sum")!.textContent = pointing ? told : this.sum();
+    const plot = root.querySelector(".plot")!;
+    plot.setAttribute("aria-valuenow", String(Math.round((x / 1000) * 1440)));
+    plot.setAttribute("aria-valuetext", told || "Loading");
   }
 
   private show(at: number | null): void {
-    const before = stretchAt(this.list, this.at ?? this.now)?.kind;
+    const before = momentAt(this.list, this.drawn, this.at ?? this.now).kind;
     this.at = at === null ? null : Math.min(this.now, Math.max(this.now - DAY_MS, at));
-    if (stretchAt(this.list, this.at ?? this.now)?.kind !== before && this.drag) fireHaptic("light");
+    if (this.drag && momentAt(this.list, this.drawn, this.at ?? this.now).kind !== before) fireHaptic("light");
     this.paint();
   }
 
   private showAt(clientX: number): void {
-    const box = this.renderRoot.querySelector(".track")!.getBoundingClientRect();
+    const box = this.renderRoot.querySelector(".plot")!.getBoundingClientRect();
     this.show(this.now - DAY_MS + ((clientX - box.left) / box.width) * DAY_MS);
   }
 
@@ -163,9 +200,8 @@ export class CatmatDay extends LitElement {
     this.paint();
   }
 
-  /** Midnight, 6, noon and 18 o'clock inside the window, away from the ends. */
-  private ticks() {
-    if (!this.hass) return nothing;
+  /** Midnight, 6, noon and 18 o'clock inside the window, as places from 0 to 100. */
+  private ticks(): { percent: number; at: number }[] {
     const from = this.now - DAY_MS;
     const first = new Date(from);
     first.setMinutes(0, 0, 0);
@@ -175,57 +211,88 @@ export class CatmatDay extends LitElement {
       const date = new Date(first);
       date.setHours(first.getHours() + k * 6);
       const percent = ((date.getTime() - from) / DAY_MS) * 100;
-      if (percent >= 9 && percent <= 91) out.push(html`<span style=${`left:${percent}%`}>${clockText(this.hass, date.getTime())}</span>`);
+      if (percent > 1 && percent < 99) out.push({ percent, at: date.getTime() });
     }
     return out;
   }
 
-  private shape() {
-    const from = this.now - DAY_MS;
-    const x = (at: number): number => Math.round(((at - from) / DAY_MS) * 10000) / 10;
-    let fill = "", edge = "";
-    for (const stretch of this.list) {
-      if (stretch.kind !== "warm") continue;
-      const y = Math.round(100 - height(stretch.tempC));
-      const x0 = x(stretch.from), x1 = Math.max(x0 + 2, x(stretch.to));
-      fill += `M${x0} 100V${y}H${x1}V100Z`;
-      edge += `M${x0} ${y}H${x1}`;
-    }
-    return svg`<path class="fill" d=${fill}></path><path class="edge" d=${edge}></path>`;
+  private plot(ticks: { percent: number; at: number }[]) {
+    const x = (at: number): string => this.x1000(at).toFixed(1);
+    const on = this.drawn.warm.map((s) => ({ from: this.x1000(s.from), to: this.x1000(s.to) }));
+    // Off is everything that is not on: the same line, cut at the moments of switching.
+    const off = [0, ...on.flatMap((s) => [s.from, s.to]), 1000];
+    const area = this.lines.map((l) => (l.last > l.first ? `${l.d}L${l.last.toFixed(2)} 100L${l.first.toFixed(2)} 100Z` : "")).join("");
+    const line = this.lines.map((l) => l.d).join("");
+    const paint = (kind: "on" | "off") => svg`<g class=${kind} clip-path=${`url(#clip-${kind})`}>
+      <path class="area" fill=${`url(#fade-${kind})`} d=${area}></path><path class="line" d=${line}></path></g>`;
+    // No hairline through a break: there is nothing there, and its word stays clean.
+    const lines = ticks.filter((t) => !this.drawn.breaks.some((b) => t.at >= b.from && t.at <= b.to));
+    return svg`<svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <clipPath id="clip-on">${on.map((s) => svg`<rect x=${s.from} y="-10" width=${s.to - s.from} height="120"></rect>`)}</clipPath>
+        <clipPath id="clip-off">${on.concat([{ from: 1000, to: 1000 }]).map((_, i) => svg`<rect x=${off[i * 2]!} y="-10" width=${Math.max(0, off[i * 2 + 1]! - off[i * 2]!)} height="120"></rect>`)}</clipPath>
+        ${(["on", "off"] as const).map((kind) => svg`<linearGradient id=${`fade-${kind}`} class=${kind} gradientUnits="userSpaceOnUse" x1="0" y1=${TOP} x2="0" y2="100">
+          <stop class="from" offset="0"></stop><stop class="to" offset="1"></stop></linearGradient>`)}
+      </defs>
+      <path class="hair" d=${lines.map((t) => `M${t.percent * 10} 0V100`).join("")}></path>
+      <path class="quiet" d=${this.drawn.quiet.map((s) => `M${x(s.from)} ${BOTTOM}L${x(s.to)} ${BOTTOM}`).join("")}></path>
+      ${paint("off")}${paint("on")}
+    </svg>`;
   }
 
   render() {
+    const ticks = this.ticks();
     const from = this.now - DAY_MS;
-    const warm = warmMs(this.list);
+    const range = this.range;
+    const degrees = (c: number): string => `${fromC(c, this.unit)}°`;
+    const labelled = ticks.filter((t) => t.percent >= 6 && t.percent <= 94);
+    const last = labelled.at(-1)?.percent ?? 0;
     return html`
-      <div class="head"><span class="title">Last 24 hours</span><span class="sum">${!this.series ? "" : warm < 60_000 ? "Not warm" : `${durationText(warm)} warm`}</span></div>
-      <div class="track" role="slider" tabindex="0" aria-label="Last 24 hours" aria-valuemin="0" aria-valuemax="1440"
+      <div class="head"><span class="title">Last 24 hours</span><span class="sum"></span></div>
+      <div class="plot" role="slider" tabindex="0" aria-label="Last 24 hours" aria-valuemin="0" aria-valuemax="1440"
         @pointerdown=${this.down} @pointermove=${this.move} @pointerup=${this.up} @pointercancel=${this.cancel} @keydown=${this.key}>
-        <svg viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true">${this.shape()}</svg>
-        ${this.list.filter((s) => s.kind !== "warm" && s.kind !== "off").map((s) =>
-          html`<i class="gap" style=${`left:${((s.from - from) / DAY_MS) * 100}%;width:${((s.to - s.from) / DAY_MS) * 100}%`}></i>`)}
-        <i class="cursor"></i>
+        ${this.plot(ticks)}
+        ${range ? html`<span class="label high" style=${`bottom:calc(${100 - this.y(range.max)}% + 1px)`}>${degrees(range.max)}</span>
+          ${degrees(range.min) === degrees(range.max) ? nothing : html`<span class="label low" style=${`top:calc(${this.y(range.min)}% + 1px)`}>${degrees(range.min)}</span>`}` : nothing}
+        ${this.drawn.breaks.map((b) => (b.kind ? html`<span class="break" style=${`left:${((b.from - from) / DAY_MS) * 100}%;width:${((b.to - b.from) / DAY_MS) * 100}%`}><span>${BREAKS[b.kind]}</span></span>` : nothing))}
+        <i class="cursor" hidden></i><i class="dot" hidden></i>
       </div>
-      <div class="ticks" aria-hidden="true">${this.ticks()}</div>
-      <p class="told"><span></span></p>`;
+      <div class="ticks" aria-hidden="true">
+        ${this.hass ? labelled.map((t) => html`<span style=${`left:${t.percent}%`}>${clockText(this.hass!, t.at)}</span>`) : nothing}
+        ${last <= 91 ? html`<span class=${last <= 82 ? "end" : "end tight"}>Now</span>` : nothing}
+      </div>`;
   }
 
   static styles = css`
-    :host { display: flex; flex-direction: column; min-width: 0; }
-    .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 var(--lu-space-3); margin-bottom: var(--lu-space-2); font-size: var(--lu-type-label); line-height: 1.4; }
+    :host { display: block; min-width: 0; }
+    .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 var(--lu-space-3); margin-bottom: var(--lu-space-1); font-size: var(--lu-type-label); line-height: 1.4; }
     .title { color: var(--lu-ink-2); }
-    .sum { font-weight: 600; font-variant-numeric: tabular-nums; }
-    .track { position: relative; flex: var(--catmat-strip-grow, 0) 0 56px; max-height: var(--catmat-strip-max, none); border-radius: var(--lu-radius-control); background: var(--lu-tile); overflow: hidden; touch-action: pan-y; cursor: crosshair; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
-    .track:focus-visible { outline: 3px solid var(--lu-ink); outline-offset: 2px; }
+    .sum { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+    .plot { position: relative; height: var(--catmat-strip, 84px); touch-action: pan-y; cursor: crosshair; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+    .plot:focus-visible { outline: 3px solid var(--lu-ink); outline-offset: 2px; }
     svg { display: block; width: 100%; height: 100%; }
-    .fill { fill: var(--catmat-heat); opacity: 0.45; }
-    .edge { fill: none; stroke: var(--catmat-heat); stroke-width: 3; vector-effect: non-scaling-stroke; }
-    .gap { position: absolute; top: 0; bottom: 0; min-width: 3px; background: repeating-linear-gradient(135deg, var(--lu-track-readable) 0 2px, transparent 2px 6px); border-inline: 1px solid var(--lu-track-readable); }
-    .cursor { position: absolute; top: 0; bottom: 0; width: 2px; translate: -1px 0; background: var(--lu-ink); }
-    .cursor[hidden] { display: none; }
-    .ticks { position: relative; height: 1.5em; font-size: var(--lu-type-caption); line-height: 1.5; color: var(--lu-ink-2); }
+    path { vector-effect: non-scaling-stroke; }
+    .line { fill: none; stroke-width: 2.25; stroke-linecap: round; stroke-linejoin: round; }
+    .on .line { stroke: var(--catmat-heat); }
+    .off .line { stroke: var(--catmat-quiet); }
+    stop.from { stop-color: var(--catmat-quiet); stop-opacity: 0.22; }
+    .on stop.from { stop-color: var(--catmat-heat); stop-opacity: 0.34; }
+    stop.to { stop-color: var(--catmat-quiet); stop-opacity: 0; }
+    .on stop.to { stop-color: var(--catmat-heat); }
+    .hair { fill: none; stroke: var(--lu-edge); stroke-width: 1; opacity: .5; }
+    .quiet { fill: none; stroke: var(--catmat-quiet); stroke-width: 2.25; stroke-linecap: round; stroke-dasharray: 0.1 6; }
+    .label { position: absolute; left: 2px; font-size: var(--lu-type-caption); line-height: 1.2; color: var(--lu-ink-2); font-variant-numeric: tabular-nums; pointer-events: none; }
+    .break { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; container-type: inline-size; pointer-events: none; font-size: var(--lu-type-caption); color: var(--lu-ink-2); white-space: nowrap; }
+    @container (max-width: 66px) { .break span { display: none; } }
+    .cursor { position: absolute; top: 0; bottom: 0; width: 1px; translate: -0.5px 0; background: var(--lu-ink-2); pointer-events: none; }
+    .dot { position: absolute; width: 9px; height: 9px; box-sizing: border-box; translate: -50% -50%; border-radius: 50%; border: 2px solid var(--lu-ink); background: var(--catmat-quiet); pointer-events: none; }
+    .dot[data-on] { background: var(--catmat-heat); }
+    [hidden] { display: none; }
+    .ticks { container-type: inline-size; position: relative; height: 1.5em; font-size: var(--lu-type-caption); line-height: 1.5; color: var(--lu-ink-2); }
     .ticks span { position: absolute; translate: -50% 0; white-space: nowrap; }
-    .told { min-height: 1.4em; margin: 2px 0 0; font-size: var(--lu-type-label); line-height: 1.4; font-variant-numeric: tabular-nums; }
-    @media (forced-colors: active) { .track { border: 1px solid CanvasText; } .edge { stroke: Highlight; } }
+    .ticks .end { right: 0; translate: 0; }
+    .ticks .tight { display: none; }
+    @container (min-width: 600px) { .ticks .tight { display: inline; } }
+    @media (forced-colors: active) { .on .line, .off .line { stroke: CanvasText; } .on .line { stroke: Highlight; } }
   `;
 }

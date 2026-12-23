@@ -12,18 +12,19 @@ Both sides MUST keep these keys stable. All entities use `has_entity_name = True
 | switch | `sleep_mode` | Sleep: steps down through the four stages, 8 h | on/off | |
 | number | `timer` | how long a run lasts, in whole hours rounded **up**. Off: the length of the next manual run. On: hours left | 1–23 h, step 1 | |
 | sensor | `timer_remaining` | minutes left in the current run; `unknown` while off; `0` in the last minute | minutes, `device_class: duration` | |
-| sensor | `temperature` | measured temperature, steadied; `unknown` while off (the mat does not measure then) | temperature, `state_class: measurement` | |
+| sensor | `temperature` | the mat's temperature. On: live, steadied. Off: the last true reading, `unknown` when that is too old | temperature, `state_class: measurement`; attribute `measured_at`: ISO time of the reading, `null` while live | |
 | switch | `schedule` | schedule on/off | on/off | config |
 | time | `schedule_start` | schedule start | HH:MM | config |
 | number | `schedule_duration` | schedule length | 1–23 h; `unknown` when never set | config |
 | select | `schedule_repeat` | schedule repeat | `once`, `daily` | config |
 | number | `sleep_stage_1`…`sleep_stage_4` | Sleep temperatures | 27–54 °C | config |
 | select | `display_unit` | unit on the mat's own display | `celsius`, `fahrenheit` | config |
+| select | `quick_look` | how often to measure while off, see below; never unavailable | `never` (default), `5_min`, `10_min`, `30_min`, `60_min` | config |
 | sensor | `connection` | how the mat is reached, one word | enum, see below | diagnostic |
 | sensor | `last_power_cut` | when the mat last lost power | timestamp; attributes `power_back` (ISO time) and `settings_restored` (bool) | diagnostic |
 | binary_sensor | `connected` | the mat is talking to Home Assistant right now; never unavailable | connectivity | diagnostic |
 | binary_sensor | `controls_ready` | commands reach the heater, proven by an answered status request | on/off | diagnostic |
-| button | `refresh` | ask for fresh status; also retries the controls at once | | diagnostic |
+| button | `refresh` | fresh status, while off with a fresh reading (takes about 3 s); also retries the controls at once | | diagnostic |
 
 `connection` values
 
@@ -42,8 +43,10 @@ State rules the card relies on
   0.6 s) and fails with a readable message when it did not within 20 s. The new value shows at once meanwhile. A call made
   while the link is `reconnecting` or `enabling` waits for it inside the same 20 s. A newer change of the same thing
   replaces the older one, whose call then ends without an error.
-- **No reading while off.** `current_temperature` and `temperature` are empty while the mat is off, and for the first
-  seconds of a run.
+- **The mat measures only while it is on.** While off it repeats the reading of its last run for hours, so that number is
+  never shown. With `quick_look` the integration switches it on for about two seconds at that interval, reads, and
+  switches it off. Nobody sees this as heating: `climate` stays `off`. Without it the last live reading counts for 15
+  minutes after a run. `climate.current_temperature` is always the same as `temperature`.
 - `hvac_action`: `off`; `heating` while warming up to the target; `idle` while holding it. The one-degree saw-tooth of the
   mat's own thermostat does not flip it, nor the measured temperature.
 - Target, timer, schedule and Sleep temperatures can be changed while the mat is off.

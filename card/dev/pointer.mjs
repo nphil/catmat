@@ -31,7 +31,11 @@ async function open(state, extra = "") {
 }
 
 const calls = () => page.evaluate(() => window.__catmat.hass.calls.map((c) => [`${c.domain}.${c.service}`, c.data.temperature ?? c.data.value ?? c.data.hvac_mode ?? null]));
+/** The big number: the bed's temperature, or the target while it is being set. */
 const shown = () => page.evaluate(() => $dial().querySelector(".digits").textContent);
+/** The target between minus and plus. */
+const aim = () => page.evaluate(() => $dial().querySelector(".aim strong").textContent);
+const settled = async (target) => assert.deepEqual([await shown(), await aim()], ["100", `${target}°F`]);
 const headline = () => page.evaluate(() => $card().querySelector("h2").textContent);
 const center = (script) => page.evaluate(`(() => { const e = ${script}; const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
 const grip = () => center(`$dial().querySelector(".grip")`);
@@ -70,7 +74,7 @@ const tests = {
     await page.mouse.up();
     await sleep(600);
     assert.deepEqual(await calls(), [["climate.set_temperature", 113]]);
-    assert.equal(await shown(), "113");
+    await settled(113);
   },
   async "touch drag on the dial sends once and does not scroll"() {
     await open("off");
@@ -106,7 +110,7 @@ const tests = {
     await touch("touchEnd");
     await sleep(600);
     assert.deepEqual(await calls(), [["climate.set_temperature", 113]]);
-    assert.equal(await shown(), "113");
+    await settled(113);
   },
   async "a sideways drag along the top of the ring sets once, on release"() {
     await open("warm");
@@ -117,6 +121,7 @@ const tests = {
     await touch("touchEnd");
     await sleep(600);
     assert.deepEqual(await calls(), [["climate.set_temperature", 115]]);
+    await settled(115);
     assert.equal(await page.evaluate(() => window.scrollY), 0);
   },
   async "the thumb drags straight up without scrolling"() {
@@ -139,11 +144,11 @@ const tests = {
     assert.equal(await shown(), "122");
     await touch("touchCancel");
     await sleep(600);
-    assert.equal(await shown(), "100");
+    await settled(100);
     assert.deepEqual(await calls(), []);
   },
   async "swipes over the dial's middle, the minus button and the day strip scroll the page"() {
-    for (const target of [`$dial().querySelector(".art")`, `$dial().querySelector(".minus")`, `$day().querySelector(".track")`]) {
+    for (const target of [`$dial().querySelector(".art")`, `$dial().querySelector(".minus")`, `$day().querySelector(".plot")`]) {
       await open("warm");
       await page.evaluate(`${target}.scrollIntoView({ block: "center" })`);
       const before = await page.evaluate(() => window.scrollY);
@@ -169,7 +174,7 @@ const tests = {
     const sent = await calls();
     assert.equal(sent.length, 1, JSON.stringify(sent));
     assert.ok(sent[0][1] >= 108, `held up to ${sent[0][1]}`);
-    assert.equal(await shown(), String(sent[0][1]));
+    await settled(sent[0][1]);
   },
   async "one tap is one degree; a touch hold repeats"() {
     await open("warm");
@@ -188,13 +193,21 @@ const tests = {
   },
   async "arrow keys on the dial are one call"() {
     await open("warm");
-    await page.evaluate(() => $dial().querySelector(".grip").focus());
+    await page.evaluate(() => {
+      // Every value the big number takes: it may already be back to the temperature when a busy machine looks.
+      const digits = $dial().querySelector(".digits");
+      window.__seen = [];
+      new MutationObserver(() => window.__seen.push(digits.textContent)).observe(digits, { childList: true, characterData: true, subtree: true });
+      $dial().querySelector(".grip").focus();
+    });
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("PageUp");
-    assert.equal(await shown(), "113");
     await sleep(900);
+    // While the keys were going the big number was the target being set; then the temperature is back.
+    assert.ok((await page.evaluate(() => window.__seen)).includes("113"));
     assert.deepEqual(await calls(), [["climate.set_temperature", 113]]);
+    await settled(113);
   },
   async "keyboard reaches the buttons and opens settings"() {
     await open("off");
@@ -245,22 +258,25 @@ const tests = {
     assert.deepEqual(await calls(), []);
     assert.equal(await page.getByRole("button", { name: /Warm the bed|Turn off/ }).count(), 0);
   },
-  async "dragging the day strip tells each moment and returns to now"() {
+  async "dragging the day's curve tells each moment and returns to now"() {
     await open("warm");
-    await page.evaluate(() => $day().querySelector(".track").scrollIntoView({ block: "center" }));
+    await page.evaluate(() => $day().querySelector(".plot").scrollIntoView({ block: "center" }));
     await page.waitForFunction(() => $day().querySelector(".sum").textContent);
-    const box = await page.evaluate(() => { const r = $day().querySelector(".track").getBoundingClientRect(); return { x: r.x, y: r.y + r.height / 2, w: r.width }; });
-    const told = () => page.evaluate(() => $day().querySelector(".told").textContent);
+    const box = await page.evaluate(() => { const r = $day().querySelector(".plot").getBoundingClientRect(); return { x: r.x, y: r.y + r.height / 2, w: r.width }; });
+    const told = () => page.evaluate(() => $day().querySelector(".sum").textContent);
     const at = (hoursAgo) => ({ x: box.x + box.w * (1 - hoursAgo / 24), y: box.y });
-    await swipe(at(2), at(6.2));
+    /** Hours since the last time the clock read `hour`. */
+    const since = (hour) => page.evaluate((h) => { const d = new Date(); d.setHours(h, 0, 0, 0); if (d > Date.now()) d.setDate(d.getDate() - 1); return (Date.now() - d) / 3600000; }, hour);
+    const cut = await since(18), night = await since(4);
+    await swipe(at(cut > 12 ? cut - 4 : cut + 4), at(cut));
     assert.match(await told(), /, no power$/);
-    await touch("touchMove", at(16));
+    await touch("touchMove", at(night));
     await sleep(60);
-    assert.match(await told(), /, 10\d°F$|, 9\d°F$/);
+    assert.match(await told(), /, (99|100|101)°F$/);
     await touch("touchEnd");
     assert.deepEqual(await calls(), []);
     await sleep(8600);
-    assert.match(await told(), /^Now, /);
+    assert.match(await told(), / warm$/);
   },
 };
 

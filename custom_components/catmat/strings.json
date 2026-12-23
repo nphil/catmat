@@ -119,6 +119,16 @@
           "celsius": "Celsius",
           "fahrenheit": "Fahrenheit"
         }
+      },
+      "quick_look": {
+        "name": "Measure while off",
+        "state": {
+          "never": "Never",
+          "5_min": "Every 5 minutes",
+          "10_min": "Every 10 minutes",
+          "30_min": "Every 30 minutes",
+          "60_min": "Every hour"
+        }
       }
     },
     "sensor": {
@@ -126,7 +136,12 @@
         "name": "Timer remaining"
       },
       "temperature": {
-        "name": "Temperature"
+        "name": "Temperature",
+        "state_attributes": {
+          "measured_at": {
+            "name": "Measured at"
+          }
+        }
       },
       "connection": {
         "name": "Connection",

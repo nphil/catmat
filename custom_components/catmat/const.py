@@ -7,7 +7,7 @@ from enum import StrEnum
 from homeassistant.const import Platform
 
 DOMAIN = "catmat"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -60,7 +60,13 @@ SUBSCRIBE_GRACE = 30  # after a connect, before a missing command subscription b
 BLUETOOTH_FRESH = 60.0  # heard over Bluetooth within this time: the mat has power
 
 # Readings
-FIRST_READING_WITHIN = 8.0  # a new run shows the reading of the last one until the mat has measured
+LOOK_WAITS = (0.4,) * 25  # between the status requests while the mat measures
+# A run starts with the reading of the last one and gets to the true one within 0.8 s (35 to 25 degrees, measured). A look
+# ends when so many reports in a row agree to one degree, but not before this many seconds. Warmth shows only after 8 s.
+LOOK_SAMPLES = 4
+LOOK_AT_LEAST = 1.4
+READING_LASTS = 900.0  # after the mat was switched off, or beyond the time of the next look
+FIRST_READING_WITHIN = 2.0  # until then a new run may still show the reading of the last one
 STEADY_AFTER = 60.0  # one degree beside the shown reading counts once it lasted this long
 
 # Commands
@@ -92,6 +98,7 @@ MAX_WRITE_BUFFER = 65536
 
 SCHEDULE_REPEAT_OPTIONS = ["once", "daily"]
 DISPLAY_UNIT_OPTIONS = ["celsius", "fahrenheit"]
+QUICK_LOOK_OPTIONS = {"never": 0, "5_min": 5, "10_min": 10, "30_min": 30, "60_min": 60}  # minutes
 
 
 class Connection(StrEnum):

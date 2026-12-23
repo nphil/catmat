@@ -44,7 +44,7 @@ Conventions
 
 | Situation | Behaviour |
 |---|---|
-| Off | Takes a new target and timer for the next run. Its reading stays at the last run's value, also in the first reports of a new run. |
+| Off | Takes a new target and timer for the next run. **Does not measure**: its reading stays at the last run's value for hours. Switched on, it has the true one after 0.3 to 0.8 s (35 → 30 → 25 °C). |
 | Timer | `N` hours read `(N-1):59` at once. Counts down by minutes; the last minute reads `0:00`. The first report after a run reads `255:59`, the next one shows the timer of the next manual run. |
 | Thermostat | Warms up at about 8 °C a minute, then saws by 1 °C around the target, 20 to 50 s each way. |
 | Fast heat on (`0401`) | Target 55 °C, ends Sleep. **While off it does not start**, but the target becomes 55 °C. |

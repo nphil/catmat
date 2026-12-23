@@ -38,7 +38,8 @@ then accept the discovered "SK-PetPad" device under **Settings → Devices & ser
 | Climate (the mat) | On/off, target 27–55 °C (81–131 °F), measured temperature. The target can be set while the mat is off. |
 | Fast heat, Sleep mode | The mat's two heating modes. They start the mat if it is off; after Fast heat your own target returns. |
 | Timer, Timer remaining | Auto-off after 1–23 h, and the minutes left |
-| Temperature | Measured temperature with long-term statistics (the mat measures only while it runs) |
+| Temperature | The mat's temperature, with long-term statistics |
+| Measure while off | The mat measures only while it is on. Choose an interval, and CatMat switches it on for two seconds, reads the temperature and switches it off again. Off by default. |
 | Schedule | Start time, length, once or every day, on/off |
 | Sleep stages 1–4 | Temperatures the Sleep mode steps through |
 | Display unit | °C or °F on the mat's own controller |
@@ -55,7 +56,7 @@ type: custom:catmat-card
 entity: climate.heated_bed
 ```
 
-The dial surrounds the live mat illustration. Drag the thumb or tap the ring to set a target, or hold −/+ for precise steps. The current temperature is next to the status. Power is separate in the header. Tap the schedule row or gear to edit the schedule and sleep settings. You can also add a picture in the visual card editor.
+The big number is the bed's temperature now, or its last reading with the time. Drag the thumb or tap the ring to set a target, or hold −/+ for single degrees. Below are the last 24 hours as a temperature curve; slide along it to read a moment. Tap the schedule row or the gear for schedule, Sleep temperatures and settings. The visual card editor also takes a picture of your own.
 
 ## Docs
 

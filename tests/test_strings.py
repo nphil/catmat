@@ -28,12 +28,13 @@ def _entity_keys() -> set[str]:
 
 
 def test_every_option_is_translated() -> None:
-    from custom_components.catmat.const import DISPLAY_UNIT_OPTIONS, SCHEDULE_REPEAT_OPTIONS, Connection
+    from custom_components.catmat.const import DISPLAY_UNIT_OPTIONS, QUICK_LOOK_OPTIONS, SCHEDULE_REPEAT_OPTIONS, Connection
 
     assert set(STRINGS["entity"]["sensor"]["connection"]["state"]) == set(Connection)
     select = STRINGS["entity"]["select"]
     assert set(select["schedule_repeat"]["state"]) == set(SCHEDULE_REPEAT_OPTIONS)
     assert set(select["display_unit"]["state"]) == set(DISPLAY_UNIT_OPTIONS)
+    assert set(select["quick_look"]["state"]) == set(QUICK_LOOK_OPTIONS)
 
 
 def test_every_error_and_exception_key_in_the_code_has_text() -> None:

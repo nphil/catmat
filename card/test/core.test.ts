@@ -2,11 +2,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ID, bed, dayRows, registry, states, type Bed } from "../dev/mat.ts";
-import { DAY_MS, follow, loadDay, stretchAt, stretches, warmMs } from "../src/core/day.ts";
+import { DAY_MS, curve, follow, loadDay, momentAt, stretchAt, stretches, warmMs, type Series } from "../src/core/day.ts";
 import type { Hass } from "../src/core/hass.ts";
 import { nextStart, readMat, dayWord, steadyEnd } from "../src/core/mat.ts";
 import { discover } from "../src/core/roles.ts";
-import { say, scheduleSummary, startsSoon } from "../src/core/words.ts";
+import { measuredText, say, scheduleSummary, startsSoon } from "../src/core/words.ts";
+import { spline, type XY } from "../src/core/spline.ts";
 
 /** A Monday, 3 PM local time. */
 const NOW = new Date(2026, 0, 5, 15, 0).getTime();
@@ -14,7 +15,7 @@ const NOW = new Date(2026, 0, 5, 15, 0).getTime();
 function hassFor(spec: Bed, now = NOW): Hass {
   return {
     entities: registry(spec),
-    states: Object.fromEntries(states(spec).map((row) => [row.id, { state: row.state, attributes: row.attributes, last_changed: new Date(now - row.ago * 1000).toISOString() }])),
+    states: Object.fromEntries(states(spec, now).map((row) => [row.id, { state: row.state, attributes: row.attributes, last_changed: new Date(now - row.ago * 1000).toISOString() }])),
     locale: { language: "en", time_format: "12" },
     callService: async () => undefined,
     callWS: async <T>() => dayRows(spec, now) as T,
@@ -32,18 +33,29 @@ const words = (spec: Partial<Bed>, now = NOW, backC: number | null = null): [str
   return [said.headline, said.line];
 };
 
-test("warming up says the reading and how long is left", () => {
-  assert.deepEqual(words({ power: true, heating: true, measured: 26, target: 38, remaining: 420 }), ["Warming up", "79°F now, ready in about 2 min"]);
-  assert.deepEqual(words({ power: true, heating: true, measured: 36, target: 38, remaining: 420 }), ["Warming up", "97°F now, almost there"]);
+test("the line under the headline says what is coming, not the temperature on the dial", () => {
+  assert.deepEqual(words({ power: true, heating: true, measured: 26, target: 38, remaining: 420 }), ["Warming up", "Ready in about 2 min"]);
+  assert.deepEqual(words({ power: true, heating: true, measured: 36, target: 38, remaining: 420 }), ["Warming up", "Almost there"]);
   assert.deepEqual(words({ power: true, heating: true, measured: null, remaining: 420 }), ["Warming up", "Just switched on"]);
-});
-
-test("holding and cooling speak only of temperature", () => {
-  assert.deepEqual(words({ power: true, measured: 37.6, remaining: 302 }), ["Warm", "100°F now"]);
-  assert.deepEqual(words({ power: true, measured: null, remaining: 302 }), ["Warm", "Holding 100°F"]);
+  assert.deepEqual(words({ power: true, measured: 37.6, remaining: 302 }), ["Warm", "Holding 100°F"]);
   // The thermostat's one degree saw-tooth is not cooling.
   assert.equal(words({ power: true, measured: 39, remaining: 300 })[0], "Warm");
-  assert.deepEqual(words({ power: true, measured: 40, target: 35, remaining: 300 }), ["Cooling to 95°F", "104°F now"]);
+  assert.deepEqual(words({ power: true, measured: 40, target: 35, remaining: 300 }), ["Cooling to 95°F", "Slowly cooling down"]);
+});
+
+test("the temperature is read while off too, with when it was taken", () => {
+  const caption = (spec: Partial<Bed>): [number | null, string] => {
+    const { hass, mat } = read(spec);
+    return [mat.measuredC === null ? null : Math.round(mat.measuredC), measuredText(hass, mat, NOW)];
+  };
+  assert.deepEqual(caption({ lookAgo: 240 }), [21, "Now"]);
+  assert.deepEqual(caption({ lookAgo: 15 * 60 }), [21, "Now"]);
+  assert.deepEqual(caption({ lookAgo: 58 * 60 }), [21, "At 2:02 PM"]);
+  assert.deepEqual(caption({ lookAgo: null }), [null, "Not measured yet"]);
+  assert.deepEqual(caption({ power: true, measured: 38, remaining: 300 }), [38, "Now"]);
+  assert.deepEqual(caption({ link: "no_power" }), [null, "Not measured yet"]);
+  assert.equal(read({}).mat.quickLook, "10_min");
+  assert.equal(read({ old: true }).mat.quickLook, null);
 });
 
 test("the run ends a minute after the bed's count, and reports do not move it", () => {
@@ -72,13 +84,12 @@ test("nothing can be pressed while the climate has no value", () => {
 
 test("Fast heat only claims the return temperature when it is known", () => {
   const fast = { power: true, heating: true, fast: true, target: 55, measured: 40, remaining: 300 };
-  assert.deepEqual(words(fast, NOW, 38), ["Fast heat", "104°F now, then back to 100°F"]);
+  assert.deepEqual(words(fast, NOW, 38), ["Fast heat", "Then back to 100°F"]);
   assert.deepEqual(words(fast), ["Fast heat", "On its way to 131°F"]);
 });
 
 test("Sleep and off", () => {
-  assert.deepEqual(words({ power: true, sleep: true, measured: 40, target: 40, remaining: 480 }), ["Sleep", "104°F now, cooler in steps"]);
-  assert.deepEqual(words({ power: true, sleep: true, measured: null, target: 40, remaining: 480 }), ["Sleep", "Cooler in steps"]);
+  assert.deepEqual(words({ power: true, sleep: true, measured: 40, target: 40, remaining: 480 }), ["Sleep", "Cooler in steps"]);
   assert.deepEqual(words({}), ["Off", "Warms up tonight at 12 AM"]);
   assert.deepEqual(words({ start: "18:00" }), ["Off", "Warms up tonight at 6 PM"]);
   assert.deepEqual(words({ start: "16:30" }), ["Off", "Warms up today at 4:30 PM"]);
@@ -108,7 +119,7 @@ test("a lost bed", () => {
 test("an older integration without the new entities still reads", () => {
   const { mat, said } = read({ old: true, power: true, heating: true, measured: 26, remaining: 420 });
   assert.equal(mat.link, "online");
-  assert.equal(said.line, "79°F now, ready in about 2 min");
+  assert.equal(said.line, "Ready in about 2 min");
   const lost = bed({ old: true });
   const hass = hassFor(lost);
   hass.states[ID.climate] = { state: "unavailable", attributes: {}, last_changed: new Date(NOW).toISOString() };
@@ -135,31 +146,87 @@ test("schedule summary and the day word", () => {
   assert.equal(dayWord(nextStart(mat.schedule, late)!, late), "tonight");
 });
 
-test("the day strip: warm time, gaps and what a moment says", async () => {
-  const spec = bed({ power: true, measured: 36 });
-  const hass = hassFor(spec);
-  const roles = discover(hass, ID.climate);
-  const series = await loadDay(hass, roles, NOW);
-  const list = stretches(series, NOW - DAY_MS, NOW, "°F");
-  // 19 h to 11 h ago, and the last 0.6 h.
-  assert.equal(Math.round(warmMs(list) / 60_000), 8 * 60 + 36);
-  assert.equal(stretchAt(list, NOW - 6 * 3_600_000)?.kind, "no_power");
-  assert.equal(stretchAt(list, NOW - 3 * 3_600_000)?.kind, "off");
-  const night = stretchAt(list, NOW - 17 * 3_600_000)!;
-  assert.equal(night.kind, "warm");
-  assert.ok(Math.abs(night.tempC! - 37.8) < 0.3);
-  assert.equal(list[0]!.from, NOW - DAY_MS);
-  assert.equal(list.at(-1)!.to, NOW);
+const MIN = 60_000, HOUR = 60 * MIN;
+/** A series written as minutes before NOW. */
+const series = (climate: [number, string][], temperature: [number, string][] = [], connection: [number, string][] = [[1500, "online"]]): Series => {
+  const points = (rows: [number, string][]) => rows.map(([ago, value]) => ({ at: NOW - ago * MIN, value }));
+  return { climate: points(climate), temperature: points(temperature), connection: points(connection) };
+};
+const drawn = (input: Series, targetC: number | null = 38) => {
+  const list = stretches(input, NOW - DAY_MS, NOW, "°C");
+  return { list, day: curve(list, NOW - DAY_MS, NOW, targetC) };
+};
+
+test("contact lost for under 20 minutes is bridged; longer breaks the line and names why", () => {
+  const climate: [number, string][] = [[1500, "off"], [600, "unavailable"], [599, "off"], [300, "unavailable"], [180, "off"]];
+  const connection: [number, string][] = [[1500, "online"], [600, "offline"], [599, "online"], [300, "no_power"], [180, "online"]];
+  const { list, day } = drawn(series(climate, [[1500, "21"]], connection));
+  assert.equal(day.runs.length, 2);
+  assert.deepEqual(day.breaks.map((b) => [b.kind, (b.to - b.from) / MIN]), [["no_power", 120]]);
+  assert.deepEqual(momentAt(list, day, NOW - 599.5 * MIN), { kind: "off", tempC: 21 });
+  assert.deepEqual(momentAt(list, day, NOW - 4 * HOUR), { kind: "no_power", tempC: null });
 });
 
-test("the day strip follows live changes and survives old history without temperatures", async () => {
+test("heat without readings is drawn at the target; off without readings is a quiet baseline", () => {
+  const { day } = drawn(series([[1500, "off"], [600, "heat"], [300, "off"]]), 40);
+  assert.deepEqual(day.runs.map((run) => [...new Set(run.map((s) => s.c))]), [[40]]);
+  assert.deepEqual(day.quiet.map((q) => (q.to - q.from) / MIN), [24 * 60 - 600, 300]);
+  assert.deepEqual(day.warm.map((w) => (w.to - w.from) / MIN), [300]);
+  // The first seconds of a run have no reading yet: that is no reason to jump to the target.
+  const started = drawn(series([[1500, "off"], [30, "heat"]], [[1500, "unknown"], [29.5, "24"]]));
+  assert.deepEqual(started.day.runs.map((run) => run[0]!.c), [24]);
+});
+
+test("the curve starts and ends on readings and is sampled in steady slices", () => {
+  const input = series([[1500, "off"], [600, "heat"]], [[1500, "20"], [598, "38"]]);
+  const { day } = drawn(input);
+  assert.equal(day.runs.length, 1);
+  const run = day.runs[0]!;
+  assert.deepEqual([run[0]!.at, run[0]!.c, run.at(-1)!.at, run.at(-1)!.c], [NOW - DAY_MS, 20, NOW, 38]);
+  assert.ok(run.length <= 147 && run.every((s, i) => i === 0 || s.at > run[i - 1]!.at));
+  assert.ok(run.every((s) => s.c >= 20 && s.c <= 38));
+});
+
+test("the smooth line never overshoots its points", () => {
+  const points: XY[] = [[0, 70], [10, 70], [20, 20], [21, 20], [60, 75], [61, 30], [100, 30]];
+  const line = spline(points);
+  for (let i = 0; i + 1 < points.length; i++) {
+    const [a, b] = [points[i]!, points[i + 1]!];
+    for (let k = 0; k <= 20; k++) {
+      const y = line.at(a[0] + ((b[0] - a[0]) * k) / 20);
+      assert.ok(y >= Math.min(a[1], b[1]) - 1e-9 && y <= Math.max(a[1], b[1]) + 1e-9, `between ${a} and ${b}: ${y}`);
+    }
+  }
+  assert.equal(spline([[5, 5]]).d, "M5 5h0.01");
+});
+
+test("the day from the recorder: warm time, the night, the power cut and what a moment says", async () => {
+  const spec = bed();
+  const hass = hassFor(spec);
+  const roles = discover(hass, ID.climate);
+  const input = await loadDay(hass, roles, NOW);
+  const list = stretches(input, NOW - DAY_MS, NOW, "°F");
+  const day = curve(list, NOW - DAY_MS, NOW, 38);
+  // Midnight to 8 AM today.
+  assert.equal(Math.round(warmMs(list) / MIN), 8 * 60);
+  assert.deepEqual(day.breaks.map((b) => b.kind), ["no_power"]);
+  assert.equal(day.runs.length, 2);
+  assert.equal(day.quiet.length, 0);
+  assert.equal(stretchAt(list, NOW - 21 * HOUR)?.kind, "no_power");
+  const night = momentAt(list, day, NOW - 12 * HOUR);
+  assert.equal(night.kind, "warm");
+  assert.ok(Math.abs(night.tempC! - 37.8) < 0.7);
+  assert.equal(momentAt(list, day, NOW).kind, "off");
+});
+
+test("the day follows live changes and survives old history without temperatures", async () => {
   const spec = bed({ old: true });
   const hass = hassFor(spec);
   const roles = discover(hass, ID.climate);
-  const series = await loadDay(hass, roles, NOW);
-  assert.equal(stretches(series, NOW - DAY_MS, NOW, "°F").find((s) => s.kind === "warm")?.tempC, null);
-  assert.equal(follow(series, hass, roles, NOW), false);
+  const input = await loadDay(hass, roles, NOW);
+  assert.equal(stretches(input, NOW - DAY_MS, NOW, "°F").find((s) => s.kind === "warm")?.tempC, null);
+  assert.equal(follow(input, hass, roles, NOW), false);
   hass.states[ID.climate] = { state: "heat", attributes: {}, last_changed: new Date(NOW).toISOString() };
-  assert.equal(follow(series, hass, roles, NOW), true);
-  assert.equal(stretches(series, NOW - DAY_MS + 60_000, NOW + 60_000, "°F").at(-1)!.kind, "warm");
+  assert.equal(follow(input, hass, roles, NOW), true);
+  assert.equal(stretches(input, NOW - DAY_MS + 60_000, NOW + 60_000, "°F").at(-1)!.kind, "warm");
 });

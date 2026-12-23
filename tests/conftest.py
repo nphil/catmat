@@ -218,7 +218,7 @@ def deaf(entry: MockConfigEntry, mat: FakeMat, monkeypatch: pytest.MonkeyPatch) 
     return Deaf(entry, mat, monkeypatch)
 
 
-async def until(predicate: Callable[[], Any], timeout: float = 3.0) -> None:
+async def until(predicate: Callable[[], Any], timeout: float = 8.0) -> None:
     deadline = asyncio.get_running_loop().time() + timeout
     while not predicate():
         assert asyncio.get_running_loop().time() < deadline, "condition not reached in time"

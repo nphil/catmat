@@ -21,6 +21,8 @@ class Memory:
     target: int | None = None  # the target outside Fast heat and Sleep
     fast: bool = False  # Fast heat was on, and the target has not come back from it yet
     restoring: bool = False  # schedule and unit are still to be put back
+    look_minutes: int = 0  # between two looks at the temperature while off; 0: never
+    looking: bool = False  # switched on for a look, and not known to be off again
     last_seen: str | None = None  # ISO times; this one is written when Home Assistant stops
     power_cut: str | None = None
     power_back: str | None = None
@@ -52,7 +54,9 @@ class MemoryStore:
             self._store.async_delay_save(lambda: asdict(self.data), _SAVE_DELAY)
 
     async def async_flush(self) -> None:
-        await self._store.async_save(asdict(self.data))
+        """Write now."""
+        self._saved = asdict(self.data)
+        await self._store.async_save(self._saved)
 
     async def async_remove(self) -> None:
         await self._store.async_remove()

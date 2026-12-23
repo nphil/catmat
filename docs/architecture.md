@@ -83,13 +83,23 @@ One thing at a time, only while the controls work, and **never a start or heat f
 | First report after a power cut: the schedule is blank | Clock first, then the last known schedule, then the display unit. The order matters: the mat's clock restarts at 00:00, where a midnight schedule would start at once. Three refusals end it until the next connect. |
 | Fast heat ended, or was stopped | Back to the target from before, if that is lower. The mat itself stays at 50 °C, or at 55 °C after a stop, and then even starts its next run in Fast heat. |
 
+**The quick look** (`_async_look`) is the one exception to "never a start frame", and only if the user chose an interval in
+`select.…_measure_while_off` (default: never), or pressed Refresh. On, a status request every 0.4 s until four reports in a
+row agree to one degree, off. The mat corrects the reading of its last run within 0.8 s, and warmth shows only after 8 s
+(measured), so the two seconds warm nothing. What keeps it harmless:
+
+- Not while the mat is on, while something else is under way, or within two minutes of the schedule's start.
+- `memory.looking` is on disk before the start frame goes out. If the connection or Home Assistant goes away in between, the
+  mat is switched off at the first report afterwards, unless a scheduled run has begun meanwhile.
+- A command of the user replaces the look; then nothing is switched off.
+
 A power cut is recognised on the first report of a session: off, a reading of 0, and a clock that counts from midnight and
 started after the mat was last heard. It is recorded in `sensor.…_last_power_cut`.
 
 ## Readings
 
-- The measured temperature counts only during a run. While off the mat repeats the last run's value, and also for a few
-  seconds at the start of a new one; those are not shown.
+- The mat measures only during a run. While off it repeats the last run's value, and starts the next run from it; those are
+  not shown. While off the last true reading counts: from the end of a run, or from a quick look (see above).
 - At its target the thermostat saws by one degree every 20 to 50 s. A reading one degree off counts after a minute; a
   bigger step, a reading at the target and every reading while warming up count at once.
 - `hvac_action`: `heating` from the start until the target is reached, then `idle` until the reading falls 2 °C below it

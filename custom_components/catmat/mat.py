@@ -36,6 +36,10 @@ from .const import (
     DOMAIN,
     DROP_AFTER,
     HOLD,
+    LOOK_AT_LEAST,
+    LOOK_SAMPLES,
+    LOOK_WAITS,
+    READING_LASTS,
     STALE_AFTER,
     SUBSCRIBE_GRACE,
     TICK,
@@ -64,6 +68,7 @@ class _Step:
     frame: Callable[[], bytes]
     done: Callable[[MatStatus], bool]
     needed: Callable[[MatStatus], bool] = lambda _status: True
+    waits: tuple[float, ...] = CONFIRM_WAITS  # for the mat's answer; a status request goes out in between
 
 
 @dataclass(eq=False, slots=True)
@@ -84,7 +89,8 @@ class CatMatDevice:
     """One mat. It reports by itself every 6 s; those reports are the state, and their absence is the outage.
 
     Nothing here starts heating without a user action. By itself it sends status requests, the clock, the user's own
-    schedule and display unit after a power cut, and the user's own (lower) target after Fast heat.
+    schedule and display unit after a power cut, and the user's own (lower) target after Fast heat. Only if the user chose
+    so it also switches the mat on for the two seconds it takes to measure (`_async_look`).
     """
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, broker: CatMatBroker, memory: MemoryStore) -> None:
@@ -119,6 +125,10 @@ class CatMatDevice:
         self._steady = Steady()
         self._heard = self._connected_at = self._ticked = monotonic()
         self._taken = float("-inf")  # when the last report was used
+        self._reading: int | None = None  # the last true one, and when: the mat measures only while it is on
+        self._read_at = self._looked = float("-inf")
+        self._read_time: datetime | None = None
+        self._samples: list[tuple[float, int]] | None = None  # of the look that is going on
         self._last_report: datetime | None = None
         self._first_report = True  # of this MQTT session
         self._bluetooth_works = False  # the mat was heard over Bluetooth in this run, so its silence means something
@@ -181,7 +191,18 @@ class CatMatDevice:
 
     @property
     def temperature(self) -> int | None:
-        return self._steady.temperature if self.view is not None and self.view.running else None
+        """Live while the mat is on. While it is off, the last true reading for as long as that says something."""
+        if self.view is None:
+            return None
+        if self.view.running and self._steady.temperature is not None:
+            return self._steady.temperature
+        lasts = self.memory.data.look_minutes * 60 + READING_LASTS
+        return self._reading if monotonic() - self._read_at < lasts else None
+
+    @property
+    def measured_at(self) -> datetime | None:
+        """When `temperature` was measured; None while it is live."""
+        return self._read_time if self.temperature is not None and not self.view.running else None
 
     @property
     def warming(self) -> bool:
@@ -240,6 +261,8 @@ class CatMatDevice:
         shown = (
             view and replace(view, measured_c=0),
             self.temperature,
+            self.measured_at,
+            memory.look_minutes,
             self.warming,
             self.connection,
             self.controls.ready,
@@ -351,12 +374,20 @@ class CatMatDevice:
         self._taken = self._heard
         self.status = status
         self._steady.update(status, self._heard)
+        if self._samples is not None:
+            if status.running:
+                self._samples.append((self._heard, status.measured_c))
+        elif (reading := self._steady.temperature) is not None:
+            self._read(reading)
         for change in self._changes.values():
             if change.done is not None and change.done(status):
                 change.confirmed = True
         self._remember(status)
         self._notify()
         self._upkeep()
+
+    def _read(self, celsius: int) -> None:
+        self._reading, self._read_at, self._read_time = celsius, self._heard, dt_util.now()
 
     def _remember(self, status: MatStatus) -> None:
         """Keep what a power cut wipes, and notice when it did."""
@@ -424,6 +455,10 @@ class CatMatDevice:
 
     def _next_job(self, status: MatStatus) -> Callable[[], Awaitable[None]] | None:
         memory = self.memory.data
+        if memory.looking and "run" not in self._changes:  # something went wrong during a look
+            if status.running and not protocol.schedule_is_on(status):
+                return lambda: self._async_power(False)
+            memory.looking = False
         clock_is_wrong = protocol.clock_is_wrong(status, dt_util.now())
         if self._clock_is_due(status) and monotonic() - self._last_clock_sync > CLOCK_SYNC_MIN_INTERVAL:
             return self._async_set_clock
@@ -436,6 +471,9 @@ class CatMatDevice:
             self._finish_restoring(True)
         if memory.fast and not status.fast_heat and not self._changes.keys() & {"target", "run"}:
             return lambda: self.async_set_target(memory.target)
+        since = monotonic() - max(self._read_at, self._looked)
+        if memory.look_minutes and since >= memory.look_minutes * 60 and self._may_look(status):
+            return self._async_look
         return None
 
     async def _async_do(self, job: Callable[[], Awaitable[None]]) -> None:
@@ -464,6 +502,47 @@ class CatMatDevice:
         if not worked:
             _LOGGER.warning("%s lost its schedule in a power cut and did not take it back", self.entry.title)
         self._notify()
+
+    def _may_look(self, status: MatStatus) -> bool:
+        busy = status.running or self._changes or self.memory.data.fast or self.memory.data.restoring
+        return not busy and not protocol.schedule_is_near(status)
+
+    async def _async_look(self) -> None:
+        """Switch the mat on for the two seconds it takes to measure. The entities keep showing it as off.
+
+        `looking` is on disk before the mat is on. Whatever goes wrong in between, `_next_job` switches it off again.
+        A command of the user replaces the look, and then nothing is switched off.
+        """
+        self._looked = monotonic()
+        self.memory.data.looking = True
+        await self.memory.async_flush()
+        self._samples = []
+        try:
+            await self._async_change(
+                "run",
+                [
+                    self._START,
+                    _Step(protocol.build_query, self._has_settled, waits=LOOK_WAITS),
+                    _Step(lambda: protocol.build_power(False), lambda s: not s.running),
+                ],
+                lambda s: replace(s, running=False),
+            )
+        except HomeAssistantError as err:
+            self.note(f"look failed: {err}")
+            return
+        finally:
+            self._samples = None
+        self.memory.data.looking = False
+        await self.memory.async_flush()
+
+    def _has_settled(self, status: MatStatus) -> bool:
+        """The reading has arrived at the true one: it is taken over."""
+        samples = self._samples or []
+        last = [celsius for _, celsius in samples[-LOOK_SAMPLES:]]
+        if len(last) < LOOK_SAMPLES or samples[-1][0] - samples[0][0] < LOOK_AT_LEAST or max(last) - min(last) > 1:
+            return False
+        self._read(status.measured_c)
+        return True
 
     @staticmethod
     def _clock_is_due(status: MatStatus) -> bool:
@@ -506,9 +585,14 @@ class CatMatDevice:
         await self._async_publish(payload, qos, topic)
 
     async def async_refresh(self) -> None:
-        """The Refresh button: a fresh status, or no more waiting between the attempts to get the controls working."""
+        """The Refresh button: a fresh temperature, a fresh status, or no more waiting between the attempts to get the
+        controls working.
+        """
         if self.controls.ready:
-            await self._async_publish(protocol.build_query())
+            if self.status is not None and self._may_look(self.status):
+                await self._async_look()
+            else:
+                await self._async_publish(protocol.build_query())
         elif self.connected:
             self.controls.hurry()
         else:
@@ -573,7 +657,7 @@ class CatMatDevice:
                 await self._async_publish(step.frame(), wanted=lambda: self._changes.get(key) is change)
             except HomeAssistantError:
                 return False
-            for number, wait in enumerate(CONFIRM_WAITS):
+            for number, wait in enumerate(step.waits):
                 if number:
                     await self._async_ask()
                 with contextlib.suppress(TimeoutError):
@@ -590,6 +674,10 @@ class CatMatDevice:
     _START = _Step(lambda: protocol.build_power(True), lambda s: s.running, needed=lambda s: not s.running)
 
     async def async_set_running(self, on: bool) -> None:
+        self.memory.data.looking = False
+        await self._async_power(on)
+
+    async def _async_power(self, on: bool) -> None:
         def apply(status: MatStatus) -> MatStatus:
             if on:
                 return replace(status, running=True)
@@ -601,6 +689,7 @@ class CatMatDevice:
     async def async_set_fast_heat(self, on: bool) -> None:
         """On starts the mat if it is off: a mat that is off would only take over the 55 degrees, for its next run."""
         if on:
+            self.memory.data.looking = False
             await self._async_change(
                 "run",
                 [self._START, _Step(lambda: protocol.build_fast_heat(True), lambda s: s.fast_heat)],
@@ -623,6 +712,7 @@ class CatMatDevice:
     async def async_set_sleep_mode(self, on: bool) -> None:
         """On starts the mat if it is off. Off lets the mat put its own target and timer back."""
         if on:
+            self.memory.data.looking = False
             await self._async_change(
                 "run",
                 [self._START, _Step(lambda: protocol.build_sleep_mode(True), lambda s: s.sleep_mode)],
@@ -665,6 +755,14 @@ class CatMatDevice:
             [_Step(lambda: frame, lambda s: s.timer_hours_up == hours)],
             lambda s: replace(s, timer_hours=hours, timer_minutes=0),
         )
+
+    async def async_set_look(self, minutes: int) -> None:
+        """How often to measure while off; 0 for never. The first look follows at once."""
+        self.memory.data.look_minutes = minutes
+        self.memory.save()
+        self._read_at = self._looked = float("-inf")
+        self._notify()
+        self._upkeep()
 
     async def async_set_fahrenheit(self, fahrenheit: bool) -> None:
         self.memory.data.fahrenheit = fahrenheit

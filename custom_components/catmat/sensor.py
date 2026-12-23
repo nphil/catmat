@@ -55,6 +55,7 @@ SENSORS = (
         native_unit_of_measurement=UnitOfTemperature.CELSIUS,
         suggested_display_precision=0,
         value_fn=lambda d: d.temperature,
+        attributes_fn=lambda d: {"measured_at": d.measured_at and d.measured_at.isoformat(timespec="seconds")},
     ),
     CatMatSensorDescription(
         key="connection",
@@ -104,4 +105,4 @@ class CatMatSensor(CatMatEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         attributes = self.entity_description.attributes_fn
-        return attributes(self._device) if attributes and self.native_value else None
+        return attributes(self._device) if attributes and self.native_value is not None else None

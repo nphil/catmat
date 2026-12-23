@@ -5,9 +5,10 @@ repository but in HomeLabber: `homelabber://docs/homeassistant-heated-cat-bed`.
 
 ## Current version
 
-**0.5.0**, installed through the Marketplace. Integration rebuilt around measured behaviour of the real mat, card redesigned.
-[architecture.md](architecture.md) and [card/DESIGN.md](../card/DESIGN.md) describe both as they are now.
-Rollback version: v0.4.0 (reads the same entry; the new file `.storage/catmat.<entry id>` is ignored by it).
+**0.6.0**, installed through the Marketplace. 0.5.0 rebuilt the integration around measured behaviour of the real mat. 0.6.0
+shows the bed's temperature while it is off ("Measure while off", 10 minutes in this installation) and has a card built around
+that temperature. [architecture.md](architecture.md) and [card/DESIGN.md](../card/DESIGN.md) describe both as they are now.
+Rollback version: v0.5.0 (reads the same entry and the same `.storage/catmat.<entry id>`).
 
 ## Why it was rebuilt: a week of v0.2 to v0.4 on the real mat (2026-12-15 to 23)
 
@@ -21,6 +22,7 @@ Rollback version: v0.4.0 (reads the same entry; the new file `.storage/catmat.<e
 | The nightly run was lost after each power cut | the mat forgets schedule, clock and unit | put back from `memory.py` |
 | Temperature 122 or 131 °F after Fast heat | the mat does not return to the old target | target put back, only downwards |
 | Timer 255:59, `unknown` in the last minute, 7 h shown as 6 | raw values passed on | cleaned up |
+| 84 °F shown for an hour and a half while the bed had cooled to 72 °F | the mat does not measure while off, it repeats its last reading | that number is never shown; a two-second quick look reads the true one |
 
 ## Next step
 

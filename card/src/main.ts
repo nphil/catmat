@@ -3,9 +3,10 @@ import { LuButton, LuChoice, LuRoot, LuSetting, LuSheet, LuStepper, LuSwitch, de
 import { CatmatCard } from "./card.ts";
 import { CatmatDay } from "./ui/day.ts";
 import { CatmatDial } from "./ui/dial.ts";
+import { CatmatHours } from "./ui/hours.ts";
 import { CatmatCardEditor } from "./ui/editor.ts";
 
-defineElements("catmat", [LuRoot, LuButton, LuSwitch, LuSetting, LuSheet, LuStepper, LuChoice]);
+defineElements("catmat", [LuRoot, LuButton, LuSwitch, LuSetting, LuSheet, LuStepper, LuChoice, CatmatHours]);
 
 for (const [tag, element] of [["catmat-dial", CatmatDial], ["catmat-day", CatmatDay], ["catmat-card-editor", CatmatCardEditor], ["catmat-card", CatmatCard]] as const) {
   if (!customElements.get(tag)) customElements.define(tag, element);
