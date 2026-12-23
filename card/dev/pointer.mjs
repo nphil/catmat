@@ -85,6 +85,53 @@ const tests = {
     assert.deepEqual(await calls(), [["climate.set_temperature", 88]]);
     assert.equal(await page.evaluate(() => window.scrollY), 0);
   },
+  async "scrolling from either side of the ring changes nothing"() {
+    for (const side of [31, 50]) {
+      await open("warm");
+      await page.evaluate(() => { window.__haptics = 0; window.addEventListener("haptic", () => window.__haptics++); });
+      const from = await onArc(side);
+      await swipe(from, { x: from.x, y: from.y - 200 });
+      assert.equal(await shown(), "100", `side ${side}, finger down`);
+      await touch("touchEnd");
+      await sleep(600);
+      assert.ok((await page.evaluate(() => window.scrollY)) > 40, `side ${side}: the page did not scroll`);
+      assert.equal(await shown(), "100");
+      assert.deepEqual(await calls(), []);
+      assert.equal(await page.evaluate(() => window.__haptics), 0);
+    }
+  },
+  async "a tap on the ring sets once"() {
+    await open("warm");
+    await touch("touchStart", await onArc(45));
+    await touch("touchEnd");
+    await sleep(600);
+    assert.deepEqual(await calls(), [["climate.set_temperature", 113]]);
+    assert.equal(await shown(), "113");
+  },
+  async "a sideways drag along the top of the ring sets once, on release"() {
+    await open("warm");
+    await touch("touchStart", await onArc(41));
+    await along((p) => touch("touchMove", p), 41, 46);
+    assert.equal(await shown(), "115");
+    assert.deepEqual(await calls(), []);
+    await touch("touchEnd");
+    await sleep(600);
+    assert.deepEqual(await calls(), [["climate.set_temperature", 115]]);
+    assert.equal(await page.evaluate(() => window.scrollY), 0);
+  },
+  async "the thumb drags straight up without scrolling"() {
+    await open("warm");
+    await page.evaluate(() => window.__catmat.change({ target: 31, measured: 31 }));
+    await sleep(150);
+    const start = await grip();
+    await swipe(start, { x: start.x, y: start.y - 60 });
+    await touch("touchEnd");
+    await sleep(600);
+    const sent = await calls();
+    assert.equal(sent.length, 1, JSON.stringify(sent));
+    assert.ok(sent[0][1] > 90, `dragged up to ${sent[0][1]}`);
+    assert.equal(await page.evaluate(() => window.scrollY), 0);
+  },
   async "a cancelled drag puts the target back and sends nothing"() {
     await open("warm");
     await touch("touchStart", await grip());

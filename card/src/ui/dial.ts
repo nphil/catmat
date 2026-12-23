@@ -16,6 +16,8 @@ const point = (degrees: number): string => {
 };
 const ARC = `M${point(0)} A${R} ${R} 0 1 1 ${point(SWEEP)}`;
 const HOLD_MS = 350, REPEAT_MS = 100;
+/** A finger that moved less than this has not moved. */
+const SLOP = 8;
 const MINUS = "M19,13H5V11H19V13Z", PLUS = "M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z";
 
 interface Drag {
@@ -44,6 +46,8 @@ export class CatmatDial extends LitElement {
   declare art: TemplateResult | typeof nothing;
 
   private drag: Drag | null = null;
+  /** A finger on the ring that may still turn out to be scrolling the page. */
+  private waiting: { id: number; x: number; y: number } | null = null;
   private frame = 0;
   private holdDelay: ReturnType<typeof setTimeout> | undefined;
   private holdRepeat: ReturnType<typeof setInterval> | undefined;
@@ -70,6 +74,18 @@ export class CatmatDial extends LitElement {
     if (this.disabled || this.value === null || this.drag || !event.isPrimary || event.button !== 0) return;
     const target = event.target as Element;
     if (!target.matches(".grip, .hit")) return;
+    // Scrolling the page must never change a heater: a finger on the ring first has to tap or move sideways.
+    if (event.pointerType === "touch" && target.matches(".hit")) {
+      this.waiting = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      return;
+    }
+    event.preventDefault();
+    this.take(event, target.classList.contains("grip"));
+  };
+
+  /** The pointer is the dial's from here. */
+  private take(event: PointerEvent, byGrip: boolean): void {
+    if (this.value === null) return;
     const surface = event.currentTarget as HTMLElement;
     const box = surface.querySelector("svg")!.getBoundingClientRect();
     const scale = box.width / WIDTH;
@@ -78,14 +94,21 @@ export class CatmatDial extends LitElement {
       offset: 0, degrees: degreesOf(this.value), lastTick: -Infinity,
     });
     surface.setPointerCapture(event.pointerId);
-    event.preventDefault();
     this.toggleAttribute("dragging", true);
     // Grabbing the edge of the large grip must not make the temperature jump.
-    if (target.classList.contains("grip")) drag.offset = this.bearing(event, drag) - drag.degrees;
+    if (byGrip) drag.offset = this.bearing(event, drag) - drag.degrees;
     else this.move(event);
-  };
+  }
 
   private move = (event: PointerEvent): void => {
+    const waiting = this.waiting;
+    if (waiting?.id === event.pointerId) {
+      const dx = Math.abs(event.clientX - waiting.x), dy = Math.abs(event.clientY - waiting.y);
+      if (dx <= SLOP && dy <= SLOP) return;
+      this.waiting = null;
+      if (dx > dy) this.take(event, false);
+      return;
+    }
     const drag = this.drag;
     if (!drag || drag.id !== event.pointerId) return;
     // The centre has no useful direction: keep the last position rather than flipping sides.
@@ -110,6 +133,13 @@ export class CatmatDial extends LitElement {
   };
 
   private up = (event: PointerEvent): void => {
+    const waiting = this.waiting;
+    if (waiting?.id === event.pointerId) {
+      this.waiting = null;
+      if (Math.hypot(event.clientX - waiting.x, event.clientY - waiting.y) >= SLOP) return;
+      // A tap: the target goes where the finger was.
+      this.take(event, false);
+    }
     const drag = this.drag;
     if (drag?.id !== event.pointerId) return;
     const next = MIN_C + Math.round(drag.degrees / STEP);
@@ -120,7 +150,13 @@ export class CatmatDial extends LitElement {
     if (changed) this.dispatchEvent(new CustomEvent("catmat-set", { detail: { value: next } }));
   };
 
+  /** A finger's own first capture moves from the ring to the dial when a drag starts: that loss is not the dial's. */
+  private lost = (event: PointerEvent): void => {
+    if (event.target === event.currentTarget) this.cancel(event);
+  };
+
   private cancel = (event: PointerEvent): void => {
+    if (event.pointerId === this.waiting?.id) this.waiting = null;
     if (event.pointerId !== this.drag?.id) return;
     this.release();
     this.paint();
@@ -130,6 +166,7 @@ export class CatmatDial extends LitElement {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.drag = null;
+    this.waiting = null;
     this.toggleAttribute("dragging", false);
   }
 
@@ -218,7 +255,7 @@ export class CatmatDial extends LitElement {
   render() {
     const unit = this.unit;
     return html`<div class="dial">
-      <div class="gauge" @pointerdown=${this.down} @pointermove=${this.move} @pointerup=${this.up} @pointercancel=${this.cancel} @lostpointercapture=${this.cancel}>
+      <div class="gauge" @pointerdown=${this.down} @pointermove=${this.move} @pointerup=${this.up} @pointercancel=${this.cancel} @lostpointercapture=${this.lost}>
         <svg viewBox="0 0 ${WIDTH} ${HEIGHT}" aria-hidden="true" focusable="false">
           <path class="track" d=${ARC}></path>
           <path class="arc quiet" d=${ARC} pathLength=${SWEEP}></path>
@@ -257,7 +294,8 @@ export class CatmatDial extends LitElement {
     css`
       :host { display: block; min-width: 0; }
       .dial { margin-inline: auto; width: min(100%, var(--catmat-dial, 340px)); container-type: inline-size; }
-      .gauge { position: relative; aspect-ratio: ${WIDTH} / ${HEIGHT}; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+      /* Not on the arc itself: Chrome ignores touch-action on an SVG path. Vertical swipes scroll, sideways ones are ours. */
+      .gauge { position: relative; aspect-ratio: ${WIDTH} / ${HEIGHT}; touch-action: pan-y pinch-zoom; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
       .gauge > svg { display: block; width: 100%; height: 100%; overflow: visible; }
       .track, .arc, .hit { fill: none; stroke-linecap: round; pointer-events: none; }
       .track { stroke: var(--lu-track-off); stroke-width: 13; }
@@ -267,7 +305,7 @@ export class CatmatDial extends LitElement {
       /* The stretch still to go is the same colour drawn hollow. */
       .ahead { stroke: var(--catmat-heat); }
       .ahead.inner { stroke: color-mix(in srgb, var(--catmat-heat) 28%, var(--lu-canvas)); stroke-width: 8; }
-      .hit { stroke: transparent; stroke-width: 48px; vector-effect: non-scaling-stroke; cursor: pointer; pointer-events: stroke; touch-action: none; }
+      .hit { stroke: transparent; stroke-width: 48px; vector-effect: non-scaling-stroke; cursor: pointer; pointer-events: stroke; }
       .rotor { transform-origin: 50% ${(CY / HEIGHT) * 100}%; pointer-events: none; }
       .thumb { fill: var(--lu-canvas); stroke: var(--catmat-heat); stroke-width: 5; }
       :host(:not([on])) .thumb { stroke: var(--catmat-quiet); }

@@ -62,6 +62,8 @@ Older integrations without some entities: those parts are left out.
   touch puts the old target back.
 - The centre of the dial, minus, plus and the strip let a vertical swipe scroll the page. The open bottom of the arc
   holds the nearer end.
+- **Scrolling never changes the temperature** (it is a heater): a finger on the arc only sets it by a tap or a
+  sideways drag, and a vertical swipe scrolls. The grip stays a direct handle in every direction.
 - Minus and plus: one press is one degree; held, they repeat after 350 ms then every 100 ms. Presses are sent once,
   400 ms after the last one. Keyboard: arrows 1 step, Page keys 5, Home/End the limits.
 - The solid arc runs to the measured temperature, the hollow part from there to the target.
