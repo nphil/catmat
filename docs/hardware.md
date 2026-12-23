@@ -4,7 +4,7 @@ Updated 2026-12-16. Source of each fact in brackets. Nothing here required openi
 
 ## Label (inline controller, back)
 "HEATED PAD SWITCH, SK-PetPad-01, Input AC 110V–240V 50/60Hz, Power 30–150W", CE, FCC logo (no FCC ID printed),
-Class II (double insulated) mark, WEEE, "Made in China". Two screws visible at the cable end. [photo, owner]
+Class II (double insulated) mark, WEEE, "Made in China". Two screws visible at the cable end. [photo, nphil]
 
 No FCC filing found under Paile, DiroPet, Syncker, Xuntu or PetPad (fccid.io, 2026-12-16). A radio module inside may
 carry its own FCC ID.

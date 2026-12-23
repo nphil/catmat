@@ -152,7 +152,7 @@ Verified by tests: frame bytes against the documented layout, parser, broker beh
 client, config/reconfigure flows with every error path, entity behaviour end to end, no actuation on connect, timers
 cleaned up, redaction, card registration call, 0.1 → 0.2 entry migration, the not-subscribed repair issue.
 
-**Verified live on the owner's mat (2026-12-15, module `AT+GMR`: ESP32-C2, bin 1.0.2, IDF 5.3.2, built 2026-09-11):**
+**Verified live on nphil's mat (2026-12-15, module `AT+GMR`: ESP32-C2, bin 1.0.2, IDF 5.3.2, built 2026-09-11):**
 Bluetooth setup end to end (Wi-Fi `HomeNet`, broker 192.168.1.10:18884, own login), status frames, the mat's
 6 s push, MAC reply format `+CIPSTAMAC:"00:00:5e:00:53:14"`, plain-TCP local broker, QoS 1 PUBACKs, and on the
 armed command path: temperature (any integer 27–55 °C is taken, e.g. 29, 31, 33), off and on (`55AA0100`/`0101`,

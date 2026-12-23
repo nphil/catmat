@@ -230,7 +230,7 @@ So at the BLE level the two products are indistinguishable except for the name; 
 
 ## 7. Provisioning as a recipe (what a client would have to do; not executed)
 
-This is documentation of the app's own sequence. Running it against the real mat would **overwrite its Wi-Fi and cloud settings**, so it needs the owner's explicit go-ahead.
+This is documentation of the app's own sequence. Running it against the real mat would **overwrite its Wi-Fi and cloud settings**, so it needs nphil's explicit go-ahead.
 
 1. Connect to the mat by address. No bonding.
 2. Discover services; locate `ffc0` / `ffc3`. Request a large MTU (the app relies on 512 from flutter_blue_plus).
@@ -271,7 +271,7 @@ A "read-only" connection here means: connect, discover services, read characteri
 |---|---|---|
 | 1 | Do the last two advertisement bytes `02 10` ever change (power, Wi-Fi state, mode)? | **No connection needed.** Log the raw advertisement from the existing proxy while the mat is heating, idle, offline from Wi-Fi. |
 | 2 | Which properties does `ffc3` expose (read / write / write-without-response / notify / indicate)? Are there other services (Device Information `180A`, battery, vendor services) besides `ffc0`? | Service and characteristic dump; Device Information (`2A26` firmware revision, `2A24` model, `2A28` software) can be read without writing. |
-| 3 | Does the module forward unknown bytes to the heater controller? What does it reply to `AT` / `AT+GMR` / `HS+INQ`? | Requires a write. A single harmless `AT\r\n` or `AT+GMR\r\n` would also reveal the module firmware and AT version, but it is still a write to the real mat, so it needs the owner's OK. |
+| 3 | Does the module forward unknown bytes to the heater controller? What does it reply to `AT` / `AT+GMR` / `HS+INQ`? | Requires a write. A single harmless `AT\r\n` or `AT+GMR\r\n` would also reveal the module firmware and AT version, but it is still a write to the real mat, so it needs nphil's OK. |
 | 4 | Is `+CIPSTAMAC` the same as the BLE address `00:00:5E:00:53:16`, or offset from it (for ESP32 parts the BLE MAC is usually the Wi-Fi MAC + 2)? Also: is the real topic the glued form `device/SK-PetPad-01<mac>/command` (section 3) or a plain `device/<mac>/command`? Both decide the MQTT topic the mat uses. | Needs one `AT+CIPSTAMAC?` query (a write); better, no write at all: read the `mqttTopic` / `serialNumber` the app saved for this mat (cloud API reply, or a broker log), or watch the broker. |
 | 5 | What MTU does the module negotiate? | Connect and read the negotiated MTU. |
 | 6 | Is the mat connectable and advertising while it is on Wi-Fi and online, or only in setup mode? Can a second central connect while the phone app is connected? | Observe advertising flags / connectable state over time and try a second connection. |

@@ -2,7 +2,7 @@
 
 Updated 2026-12-16 22:38 EST.
 
-## Live in the owner's house
+## Live in nphil's house
 - Mat: entry "Dining Room Heated Cat Mat" (`climate.dining_room_heated_cat_mat`), Wi-Fi `HomeNet`, IP
   192.168.1.20, Wi-Fi MAC `00:00:5e:00:53:14`, reporting to CatMat on HA `192.168.1.10:18884`.
 - Release **[v0.4.0](https://github.com/nphil/catmat/releases/tag/v0.4.0)** (`42b089f`, installed through Marketplace, loaded after the Core restart):

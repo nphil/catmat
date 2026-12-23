@@ -13,7 +13,7 @@ Conventions
 - Dart AOT folds identical code; several PetPad methods in the controller call `PetBedDevice::*` addresses.
   The PetPad frames are therefore the same as the PetBed frames. [INFERENCE]
 
-## Live results (2026-12-15, the owner's mat) — these override static conclusions below
+## Live results (2026-12-15, nphil's mat) — these override static conclusions below
 
 - Wi-Fi module: **ESP32-C2**, Espressif ESP-AT vendor build `Bin version:1.0.2(esp32c2)`, IDF v5.3.2, compiled
   2026-09-11 (`AT+GMR` over Bluetooth). Bluetooth AT works while the mat is on Wi-Fi.
