@@ -31,8 +31,12 @@ copy: its files carry private details. The hardware addresses in docs and tests 
 ## Next step
 
 Nothing is pending. Verified live on 2026-12-23: every control (0.1 to 0.6 s until the mat confirmed it), a change sent during a cut
-connection, ten changes at once, Fast heat and Sleep on, off and stopped, card at phone and desktop width. Verified in tests only:
-putting the settings back after a power cut. After the next real one `sensor.…_last_power_cut` should say `settings_restored: true`.
+connection, ten changes at once, Fast heat and Sleep on, off and stopped, card at phone and desktop width, the quick look every 10
+minutes, and the too-cold automation from reading to run: it started 2 s after a look, 70 °F became 90 °F in 90 s, and the usual
+target and timer were back within a second after the stop. The card's switch, its three numbers and "Open Flow" were pressed live.
+
+Verified in tests only: putting the settings back after a power cut (after the next real one `sensor.…_last_power_cut` should say
+`settings_restored: true`), a restart of Home Assistant during a warm-up, and the schedule taking one over.
 
 The controller stays closed and on stock firmware. [Closed-case evidence](hardware.md#firmware-dumps--esphome-feasibility):
 no verified installer, backup or recovery method. The manufacturer is not an option. What would reopen this is an
