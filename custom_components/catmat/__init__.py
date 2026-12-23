@@ -82,8 +82,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def _send_frame(call: ServiceCall) -> None:
         entry = _loaded_entry(hass, call.data["config_entry_id"])
         text: str = call.data["payload"]
-        if text.startswith("suback="):  # beta only: how fast may the mat's own subscription be confirmed?
-            entry.runtime_data.broker.suback_delay = float(text.removeprefix("suback="))
+        if text.startswith("tune "):  # beta only: how much silence does the mat need?
+            from . import controls
+
+            for name, value in (pair.split("=") for pair in text.split()[1:]):
+                if name == "suback":
+                    entry.runtime_data.broker.suback_delay = float(value)
+                else:
+                    setattr(controls, name.upper(), float(value))
             return
         if call.data["as_text"]:
             payload = text.encode()

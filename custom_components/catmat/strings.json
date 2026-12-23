@@ -177,7 +177,7 @@
       "message": "The mat did not confirm the change."
     },
     "controls_not_ready": {
-      "message": "The mat's controls do not work yet: Home Assistant could not reach it over Bluetooth."
+      "message": "The mat is online but does not take commands yet. Home Assistant keeps trying."
     },
     "port_mismatch": {
       "message": "Another mat already uses port {port}. All mats share one listening port."
@@ -241,11 +241,11 @@
   "issues": {
     "not_subscribed": {
       "title": "{name} is not listening for commands",
-      "description": "The mat is online and reporting, but it is not subscribed to the topic Home Assistant sends commands on, so controls have no effect. Home Assistant keeps trying to subscribe it over Bluetooth. If this stays, open Settings > Devices & services > CatMat and choose Reconfigure on this mat."
+      "description": "The mat is online and reporting, but it is not subscribed to the topic Home Assistant sends commands on, so controls have no effect. Home Assistant keeps trying by itself. If this stays, open Settings > Devices & services > CatMat and choose Reconfigure on this mat."
     },
     "commands_not_armed": {
-      "title": "{name}: controls do not work",
-      "description": "The mat is online and its readings are live, but Home Assistant cannot reach it over Bluetooth. The mat's Wi-Fi module passes commands to the heater only after a short Bluetooth visit, which it needs again after every reconnect. Home Assistant keeps trying by itself. Check that a Bluetooth adapter or proxy is in range of the mat, and that no phone is connected to it."
+      "title": "{name} does not take commands",
+      "description": "The mat is online and its readings are live, but it does not react to commands. Home Assistant keeps trying by itself, first with new connections, then over Bluetooth. If this stays, unplug the mat for ten seconds. Its schedule is put back afterwards."
     }
   }
 }

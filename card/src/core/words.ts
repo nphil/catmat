@@ -46,7 +46,7 @@ function sayOff(hass: Hass, mat: Mat, now: number): Said {
 const CONNECTION: Record<Link, string> = {
   online: "Connected",
   enabling: "Connected, getting the buttons ready",
-  no_controls: "Connected, but the buttons do not reach the bed",
+  no_controls: "Connected, but it does not take commands",
   reconnecting: "Reconnecting",
   no_wifi: "The bed lost the Wi-Fi",
   no_power: "The bed has no power",

@@ -72,7 +72,7 @@
         "state": {
           "online": "mdi:check-network-outline",
           "enabling": "mdi:progress-clock",
-          "no_controls": "mdi:bluetooth-off",
+          "no_controls": "mdi:lan-pending",
           "reconnecting": "mdi:wifi-sync",
           "no_wifi": "mdi:wifi-off",
           "no_power": "mdi:power-plug-off-outline",

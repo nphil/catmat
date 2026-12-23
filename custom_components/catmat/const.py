@@ -7,7 +7,7 @@ from enum import StrEnum
 from homeassistant.const import Platform
 
 DOMAIN = "catmat"
-VERSION = "0.5.0b1"
+VERSION = "0.5.0b2"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -69,14 +69,14 @@ COMMAND_TIMEOUT = 20.0  # from the user's action to "it did not work", reconnect
 COMMAND_TRIES = 2
 CONFIRM_WAITS = (1.0, 1.2)  # for the mat's answer; a status request goes out in between
 
-# Control path
-OWN_SUBSCRIPTION = 2.0  # after a connect, for the mat to subscribe by itself
-SETTLE = 0.3  # after that, before the first status request
+# Control path (controls.py)
+QUIET = 2.5  # of silence after the mat's last SUBSCRIBE before anything is sent to it
+SUBSCRIBES_WITHIN = 15.0  # after a connect; later the mat will not do it by itself any more
 PROOF_TIMEOUT = 1.2  # for the answer to a status request
+RECONNECTS = 2  # fresh connections to try before Bluetooth
+RETRY_DELAYS = (1, 5, 10, 20, 30, 60)  # before the repairs after those; the last one repeats
 ENABLE_TIMEOUT = 45  # one Bluetooth attempt (connect and the AT lines)
 AT_REPLY_TIMEOUT = 5.0
-RETRY_DELAYS = (2, 5, 10, 20, 30, 60)  # between Bluetooth attempts; the last one repeats
-UNSEEN_DELAYS = (2,) * 30 + (15,)  # while no Bluetooth proxy hears the mat
 BLOCKED_AFTER = 90.0  # without working controls before the user is told
 HEALTH_EVERY = 600.0  # between two checks that the controls still work
 
@@ -85,7 +85,7 @@ CLOCK_SYNC_TOLERANCE = 120  # like the vendor app
 CLOCK_SYNC_MIN_INTERVAL = 60.0
 
 # Broker
-SUBACK_DELAY = 0.3
+SUBACK_DELAY = 0.0
 CONNECT_TIMEOUT = 10.0
 KEEPALIVE_GRACE = 1.5
 MAX_PACKET_SIZE = 65536

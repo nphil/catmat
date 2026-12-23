@@ -98,11 +98,10 @@ def ble_side(monkeypatch: pytest.MonkeyPatch) -> FakeBluetooth:
     monkeypatch.setattr(mat_module, "bluetooth", SimpleNamespace(async_last_service_info=fake.last_service_info))
     for module, name, value in (
         (broker_module, "SUBACK_DELAY", 0),
-        (controls_module, "OWN_SUBSCRIPTION", 0.5),
-        (controls_module, "SETTLE", 0),
+        (controls_module, "QUIET", 2 * FakeMat.SETTLES_IN),
+        (controls_module, "SUBSCRIBES_WITHIN", 0.5),
         (controls_module, "PROOF_TIMEOUT", 0.3),
         (controls_module, "RETRY_DELAYS", (0.05,)),
-        (controls_module, "UNSEEN_DELAYS", (0.05,)),
         (mat_module, "COMMAND_GAP", 0),
         (mat_module, "COMMAND_TIMEOUT", 5.0),
         (mat_module, "CONFIRM_WAITS", (0.3, 0.3)),
@@ -194,6 +193,31 @@ async def mat(hass: HomeAssistant, entry: MockConfigEntry, ble_side: FakeBluetoo
     fake = ble_side.mats[ADDRESS] = FakeMat(MAC, "pw")
     yield fake
     await fake.go_offline()
+    assert fake.disturbed == 0  # in no test may the integration talk to a mat that is still settling in
+
+
+class Deaf:
+    """The controls do not work, on a connection that stays open, until `end`."""
+
+    def __init__(self, entry: MockConfigEntry, mat: FakeMat, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._entry, self._mat = entry, mat
+        mat.deaf_connections = 10**6
+        monkeypatch.setattr(controls_module, "RECONNECTS", 0)
+        monkeypatch.setattr(controls_module, "RETRY_DELAYS", (60,))
+
+    async def connect(self, hass: HomeAssistant) -> None:
+        await self._mat.go_online(async_get_broker(hass).port)
+        self._mat.push_status()
+        await until(lambda: self._entry.runtime_data.talking and self._mat.received)
+        await asyncio.sleep(0.4)  # the first proof failed by now
+
+    def end(self) -> None:
+        self._entry.runtime_data.controls.hurry()
+
+
+@pytest.fixture
+def deaf(entry: MockConfigEntry, mat: FakeMat, monkeypatch: pytest.MonkeyPatch) -> Deaf:
+    return Deaf(entry, mat, monkeypatch)
 
 
 async def until(predicate: Callable[[], Any], timeout: float = 3.0) -> None:

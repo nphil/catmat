@@ -107,15 +107,14 @@ async def test_connecting_shows_the_mat_and_changes_nothing_on_it(hass, entry, m
     assert [state(hass, f"number.mat_sleep_stage_{i}") for i in (1, 2, 3, 4)] == ["50", "45", "40", "35"]
 
 
-async def test_a_mat_that_never_subscribes_becomes_a_repair_issue(hass, entry, mat, clock, ble_side) -> None:
-    ble_side.fails = True
+async def test_a_mat_that_never_subscribes_becomes_a_repair_issue(hass, entry, mat, clock, deaf) -> None:
     await mat.go_online(async_get_broker(hass).port, subscribe=False)
     await until(lambda: entry.runtime_data.connected)
     issue_id = f"not_subscribed_{entry.entry_id}"
+    await asyncio.sleep(1.2)  # it gave the mat time and asked in vain; the next attempt is a minute away
     await clock.jump(31)
     assert ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is not None
-    ble_side.fails = False
-    mat.push_status()
+    deaf.end()
     await until(lambda: ir.async_get(hass).async_get_issue(DOMAIN, issue_id) is None)
 
 
@@ -182,11 +181,11 @@ async def test_a_silent_connection_counts_as_lost_and_is_closed(hass, entry, mat
     assert state(hass, "binary_sensor.mat_connected") == STATE_OFF
     assert state(hass, "sensor.mat_connection") == "reconnecting"
     assert state(hass, "climate.mat") == "off"
-    assert async_get_broker(hass).sessions == 1
+    assert mat.drops == 0
     await clock.jump(40)
-    assert await mat.at_eof()
-    assert async_get_broker(hass).sessions == 0
     assert state(hass, "climate.mat") == "off"  # held for two minutes in all
+    await until(lambda: mat.drops == 1)
+    await until(lambda: state(hass, "sensor.mat_connection") == "online")  # and that was all it took
 
 
 async def test_a_stuck_home_assistant_does_not_blame_the_mat(hass, entry, mat, clock) -> None:
@@ -426,19 +425,15 @@ async def test_frames_are_spaced(hass, entry, mat, monkeypatch) -> None:
 # -- commands when something is in the way --------------------------------------------------------
 
 
-async def test_a_change_shows_at_once_and_ends_with_the_mats_answer(hass, entry, mat, ble_side) -> None:
-    ble_side.fails = True
-    await mat.go_online(async_get_broker(hass).port)
-    mat.push_status()
-    await until(lambda: entry.runtime_data.talking)
+async def test_a_change_shows_at_once_and_ends_with_the_mats_answer(hass, entry, mat, deaf) -> None:
+    await deaf.connect(hass)
     change = hass.async_create_task(call(hass, "climate", "set_temperature", entity_id="climate.mat", temperature=42))
     await until(lambda: climate(hass, "temperature") == 42)
-    await asyncio.sleep(0.7)  # two reports in quick succession would pass for answers
     mat.push_status()  # still the old target
     await asyncio.sleep(0.1)
     assert climate(hass, "temperature") == 42
     assert not change.done() and mat.commands() == []
-    ble_side.fails = False
+    deaf.end()
     await change
     assert (mat.target, climate(hass, "temperature")) == (42, 42)
 
@@ -479,42 +474,33 @@ async def test_a_change_that_came_too_late_is_never_sent(hass, entry, mat, monke
     assert mat.commands() == []
 
 
-async def test_a_change_without_working_controls_says_so(hass, entry, mat, ble_side, monkeypatch) -> None:
+async def test_a_change_without_working_controls_says_so(hass, entry, mat, deaf, monkeypatch) -> None:
     monkeypatch.setattr(mat_module, "COMMAND_TIMEOUT", 0.3)
-    ble_side.fails = True
-    await mat.go_online(async_get_broker(hass).port)
-    mat.push_status()
-    await until(lambda: entry.runtime_data.talking)
+    await deaf.connect(hass)
     with pytest.raises(HomeAssistantError) as err:
         await call(hass, "climate", "turn_on", entity_id="climate.mat")
     assert err.value.translation_key == "controls_not_ready"
 
 
-async def test_only_the_last_of_several_changes_is_sent(hass, entry, mat, ble_side) -> None:
-    ble_side.fails = True
-    await mat.go_online(async_get_broker(hass).port)
-    mat.push_status()
-    await until(lambda: entry.runtime_data.talking)
+async def test_only_the_last_of_several_changes_is_sent(hass, entry, mat, deaf) -> None:
+    await deaf.connect(hass)
     turns = [
         hass.async_create_task(call(hass, "climate", "set_temperature", entity_id="climate.mat", temperature=celsius))
         for celsius in (40, 41, 42)
     ]
     await until(lambda: climate(hass, "temperature") == 42)
-    ble_side.fails = False
+    deaf.end()
     await asyncio.gather(*turns)  # none of them is an error
     assert mat.commands() == ["55AA022A00CC"]
 
 
-async def test_stop_beats_a_start_that_is_still_under_way(hass, entry, mat, ble_side) -> None:
-    ble_side.fails = True
-    await mat.go_online(async_get_broker(hass).port)
-    mat.push_status()
-    await until(lambda: entry.runtime_data.talking)
+async def test_stop_beats_a_start_that_is_still_under_way(hass, entry, mat, deaf) -> None:
+    await deaf.connect(hass)
     start = hass.async_create_task(call(hass, "switch", "turn_on", entity_id="switch.mat_fast_heat"))
     await until(lambda: state(hass, "climate.mat") == "heat")
     stop = hass.async_create_task(call(hass, "climate", "turn_off", entity_id="climate.mat"))
     await until(lambda: state(hass, "climate.mat") == "off")
-    ble_side.fails = False
+    deaf.end()
     await asyncio.gather(start, stop)
     assert mat.commands() == ["55AA010000CC"]
     assert not mat.running
@@ -546,7 +532,7 @@ async def test_unload_closes_the_broker_and_the_mat_connection(hass, entry, mat)
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert entry.state is ConfigEntryState.NOT_LOADED
     assert async_get_broker(hass) is None
-    assert await mat.at_eof()
+    await until(lambda: mat.drops == 1)
     with pytest.raises(OSError):
         _, writer = await asyncio.open_connection("127.0.0.1", port)
         writer.close()
@@ -620,8 +606,8 @@ async def test_diagnostics_help_and_redact_secrets(hass, entry, mat) -> None:
     assert (data["connection"], data["controls_ready"]) == ("online", True)
     assert data["status"]["target_c"] == 41
     assert data["counts"]["commands"] == 1
-    assert data["memory"]["radio"] == "1.0.2(esp32c2)"
-    assert any("controls work after" in event for event in data["events"])
+    assert data["memory"]["target"] == 41
+    assert any("controls work" in event for event in data["events"])
     assert data["broker"]["sessions"] == 1
 
 

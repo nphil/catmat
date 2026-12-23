@@ -7,6 +7,7 @@ against its own helpers.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import struct
 
 from homeassistant.util import dt as dt_util
@@ -156,9 +157,12 @@ QUERY = bytes.fromhex("55AA070000CC")
 class FakeMat(MqttClient):
     """Behaves like the real mat, as measured on it on 2026-12-23 (docs/wifi-cloud.md, "What the mat does by itself").
 
-    It reports only when a test calls `push_status` (the real one does so every 6 s), and it is deaf until
-    `subscribe_over_bluetooth`: MQTT messages are acknowledged and go nowhere.
+    It reports only when a test calls `push_status` (the real one does so every 6 s). Right after subscribing it needs
+    `SETTLES_IN` seconds of silence. A message in that time leaves it deaf: it acknowledges everything and obeys nothing,
+    until it subscribes again, after a new connection or over Bluetooth.
     """
+
+    SETTLES_IN = 0.08
 
     def __init__(self, mac: str = "00005e005314", password: str = "pw") -> None:
         super().__init__()
@@ -170,7 +174,10 @@ class FakeMat(MqttClient):
         self.status_topic = f"device/SK-PetPad-01{colon}/status"
         self.received: list[bytes] = []
         self.listening = False  # messages reach the heater controller
-        self.always_listening = False  # a mat that needs no Bluetooth
+        self.deaf_connections = 0  # so many connections more fail to make it listen, silence or not
+        self.disturbed = 0  # messages that came while it settled in
+        self.drops = 0  # times the server closed the connection
+        self._settling: asyncio.TimerHandle | None = None
         self.refuses: set[int] = set()  # opcodes it does not obey
         self.running = False
         self.target = 38
@@ -187,14 +194,50 @@ class FakeMat(MqttClient):
         self._task: asyncio.Task | None = None
 
     async def go_online(self, port: int, *, subscribe: bool = True, **connect_kwargs) -> None:
-        self.listening = self.always_listening
+        """Connect, and like the real one do it again whenever the server closes the connection."""
+        await self._open(port, subscribe, connect_kwargs)
+        self._task = asyncio.create_task(self._stay_online(port, subscribe, connect_kwargs))
+
+    async def _stay_online(self, port: int, subscribe: bool, connect_kwargs: dict) -> None:
+        while True:
+            await self._serve()
+            self.drops += 1
+            self.close()
+            while True:
+                await asyncio.sleep(0.02)
+                with contextlib.suppress(OSError, AssertionError, asyncio.IncompleteReadError):
+                    await self._open(port, subscribe, connect_kwargs)
+                    break
+
+    async def _open(self, port: int, subscribe: bool, connect_kwargs: dict) -> None:
+        self._undisturbed()
+        self.listening = False
         rc = await self.connect(port, self.client_id, self.username, self.password, **connect_kwargs)
         assert rc[1] == 0, rc
         if subscribe:
             assert await self.subscribe(self.command_topic) == b"\x01"
-        self._task = asyncio.create_task(self._serve())
+            if self.deaf_connections:
+                self.deaf_connections -= 1
+            else:
+                self._settle()
+
+    def _settle(self) -> None:
+        def _done() -> None:
+            self._settling, self.listening = None, True
+
+        self._undisturbed()
+        self._settling = asyncio.get_running_loop().call_later(self.SETTLES_IN, _done)
+
+    def _undisturbed(self) -> bool:
+        """End the settling, if it was going on. True when it was not."""
+        settling, self._settling = self._settling, None
+        if settling is not None:
+            settling.cancel()
+        return settling is None
 
     async def go_offline(self) -> None:
+        self._undisturbed()
+        self.listening = False
         if self._task:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
@@ -204,9 +247,10 @@ class FakeMat(MqttClient):
     def subscribe_over_bluetooth(self) -> None:
         """`AT+MQTTUNSUB` and `AT+MQTTSUB`: the module renews its MQTT subscription, and from then on it passes messages on."""
         topic = _s(self.command_topic)
+        self.listening = False
         self.send(_packet(0xA2, struct.pack("!H", 21) + topic))
         self.send(_packet(0x82, struct.pack("!H", 22) + topic + b"\x01"))
-        self.listening = True
+        self._settle()
 
     def lose_power(self) -> None:
         """What a power cut wipes: the whole schedule, the clock, the display unit and the reading."""
@@ -216,16 +260,6 @@ class FakeMat(MqttClient):
         self.fahrenheit = False
         self.schedule = [0] * 6
 
-    async def at_eof(self, timeout: float = 3.0) -> bool:
-        """The serving task ends when the broker closes the connection (it owns the reader)."""
-        if self._task is None:
-            return await super().at_eof(timeout)
-        try:
-            await asyncio.wait_for(asyncio.shield(self._task), timeout)
-        except asyncio.TimeoutError:
-            return False
-        return True
-
     def frame(self) -> bytes:
         return bytes(
             [0xAA, 0x55, 0x01, int(self.running), self.target, self.measured, int(self.fahrenheit),
@@ -233,6 +267,8 @@ class FakeMat(MqttClient):
         )  # fmt: skip
 
     def push_status(self) -> None:
+        if self.writer is None or self.writer.is_closing():
+            return
         self.publish(self.status_topic, self.frame(), qos=1, packet_id=1)
 
     async def _serve(self) -> None:
@@ -240,6 +276,8 @@ class FakeMat(MqttClient):
             while True:
                 _topic, payload, _qos, _pid = await self.next_publish(timeout=3600)
                 self.received.append(payload)
+                if not self._undisturbed():
+                    self.disturbed += 1
                 if not self.listening:
                     continue
                 if payload != QUERY:
@@ -247,7 +285,7 @@ class FakeMat(MqttClient):
                         continue
                     self.apply(payload)
                 self.push_status()
-        except (asyncio.IncompleteReadError, ConnectionError, asyncio.CancelledError):
+        except (asyncio.IncompleteReadError, ConnectionError):
             return
 
     def _end_sleep(self) -> None:

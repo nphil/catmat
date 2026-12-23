@@ -18,6 +18,7 @@ import hmac
 import logging
 import socket
 import struct
+from time import monotonic
 
 from .const import CONNECT_TIMEOUT, KEEPALIVE_GRACE, MAX_PACKET_SIZE, MAX_WRITE_BUFFER, SUBACK_DELAY
 
@@ -147,6 +148,7 @@ class DeviceLink:
         self.subscriptions: set[str] = set()
         self.connects = 0  # accepted CONNECTs, ever
         self.subscribes = 0  # accepted SUBSCRIBEs that cover the command topic, ever
+        self.subscribed_at = 0.0  # when the last SUBSCRIBE came, or the connection, on the monotonic clock
 
     @property
     def connected(self) -> bool:
@@ -308,6 +310,7 @@ class _Session:
         self.link = link
         link.session = self
         link.connects += 1
+        link.subscribed_at = monotonic()
         self.write(build_packet(CONNACK << 4, bytes((1 if session_present else 0, CONNACK_ACCEPTED))))
         _LOGGER.debug(
             "CatMat MQTT session opened from %s (protocol %s/%s, clean=%s, keepalive %s s)",
@@ -366,6 +369,7 @@ class _Session:
             return
         was_ready = link.ready
         link.subscriptions.update(accepted)
+        link.subscribed_at = monotonic()
         link.subscribes += sum(topic_matches(topic_filter, link.command_topic) for topic_filter in accepted)
         self.write(build_packet(SUBACK << 4, struct.pack("!H", packet_id) + bytes(granted)))
         if link.ready and not was_ready:
@@ -442,6 +446,7 @@ class CatMatBroker:
             return
         session, old.session = old.session, None
         link.subscriptions |= old.subscriptions
+        link.subscribed_at = old.subscribed_at
         if session is not None:
             link.session = session
             session.link = link

@@ -12,8 +12,6 @@ import pytest
 
 from homeassistant.const import STATE_UNKNOWN
 
-from custom_components.catmat.shared import async_get_broker
-
 from .conftest import bring_online, call, until
 
 START = "55AA010100CC"
@@ -89,17 +87,16 @@ async def test_settings_survive_a_restart_of_home_assistant_during_the_power_cut
     assert (mat.schedule, mat.fahrenheit) == (NIGHTLY, True)
 
 
-async def test_a_changed_schedule_after_the_power_cut_is_the_one_that_counts(hass, entry, mat, wall, ble_side) -> None:
+async def test_a_changed_schedule_after_the_power_cut_is_the_one_that_counts(hass, entry, mat, wall, deaf) -> None:
+    mat.deaf_connections = 0
     await bring_online(hass, entry, mat)
     await _power_cut(hass, entry, mat, wall)
-    ble_side.fails = True
-    await mat.go_online(async_get_broker(hass).port)
-    await until(lambda: entry.runtime_data.connected)
-    mat.push_status()
+    mat.deaf_connections = 1
+    await deaf.connect(hass)
     await until(lambda: hass.states.get("sensor.mat_last_power_cut").state != STATE_UNKNOWN)
     edit = hass.async_create_task(call(hass, "time", "set_value", entity_id="time.mat_schedule_start", time="06:45:00"))
     await asyncio.sleep(0.05)
-    ble_side.fails = False
+    deaf.end()
     await edit
     await until(lambda: hass.states.get("sensor.mat_last_power_cut").attributes.get("settings_restored"))
     assert mat.schedule == [6, 45, 8, 0, 1, 1]
@@ -171,15 +168,11 @@ async def test_a_clock_that_is_half_a_day_off_is_wrong_too(hass, entry, mat, wal
     await until(lambda: mat.commands() == ["55AA100E00CC"])
 
 
-async def test_the_clock_is_not_set_before_the_controls_work(hass, entry, mat, wall, ble_side) -> None:
+async def test_the_clock_is_not_set_before_the_controls_work(hass, entry, mat, wall, deaf) -> None:
     mat.clock = (13, 50)
-    ble_side.fails = True
-    await mat.go_online(async_get_broker(hass).port)
-    await until(lambda: entry.runtime_data.connected)
-    mat.push_status()
-    await asyncio.sleep(0.5)
+    await deaf.connect(hass)
     assert mat.commands() == []
-    ble_side.fails = False
+    deaf.end()
     await until(lambda: mat.clock == (14, 0))
 
 

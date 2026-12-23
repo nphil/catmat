@@ -105,8 +105,9 @@ class CatMatDevice:
             hass,
             entry,
             memory,
+            self.link,
             ask=self._async_ask,
-            talking=lambda: self._alive,
+            reconnect=lambda: broker.drop(self.link),
             changed=self._controls_changed,
             note=self.note,
         )
@@ -267,9 +268,8 @@ class CatMatDevice:
 
     @callback
     def _on_ready(self) -> None:
-        """The mat subscribed to its command topic. Also happens when `Controls` renews the subscription."""
+        """The mat subscribed to its command topic."""
         self._set_issue("not_subscribed", False)
-        self.controls.subscribed()
 
     @callback
     def _on_disconnected(self) -> None:
@@ -506,9 +506,13 @@ class CatMatDevice:
         await self._async_publish(payload, qos, topic)
 
     async def async_refresh(self) -> None:
-        """The Refresh button: a fresh status, and no more waiting between attempts to get the controls working."""
-        self.controls.hurry()
-        await self._async_publish(protocol.build_query())
+        """The Refresh button: a fresh status, or no more waiting between the attempts to get the controls working."""
+        if self.controls.ready:
+            await self._async_publish(protocol.build_query())
+        elif self.connected:
+            self.controls.hurry()
+        else:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="not_connected")
 
     async def _async_change(
         self, key: str, steps: Sequence[_Step], apply: Callable[[MatStatus], MatStatus]

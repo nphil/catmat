@@ -155,7 +155,7 @@ export class CatmatCard extends LitElement {
     const stuck = mat.link === "no_controls";
     if (!stuck && !(mat.link === "enabling" && this.ctl.slowStart)) return nothing;
     return html`<div class="notice" role="status">
-      <p>${stuck ? "Home Assistant can't reach the bed over Bluetooth, so the buttons don't work yet" : "Still getting the buttons ready"}</p>
+      <p>${stuck ? "The bed is online but does not take commands yet. Home Assistant keeps trying" : "Still getting the buttons ready"}</p>
       ${this.ctl.roles.refresh ? html`<catmat-lu-button icon="mdi:refresh" ?loading=${this.ctl.ops.pending("refresh")} @click=${() => this.ctl.refresh()}>Try again</catmat-lu-button>` : nothing}
       ${this.ctl.ops.error("refresh") ? html`<p class="error" role="alert">${this.ctl.ops.error("refresh")}</p>` : nothing}
     </div>`;

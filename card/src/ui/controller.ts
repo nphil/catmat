@@ -8,8 +8,8 @@ import { discover, type Role, type Roles } from "../core/roles.ts";
 
 /** Repeated steps on a minus or plus become one call. */
 const COALESCE_MS = 400;
-/** A reconnect switches the controls on within a few seconds; say nothing before this. */
-const ENABLING_QUIET_MS = 5_000;
+/** After a reconnect the bed takes a few seconds, now and then a second round; say nothing before this. */
+const ENABLING_QUIET_MS = 15_000;
 const CLOCK_MS = 60_000;
 /** History older than this is read again when the card comes back into view. */
 const STALE_MS = 10 * 60_000;
