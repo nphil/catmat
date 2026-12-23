@@ -149,35 +149,6 @@ async def test_subscribe_grants_at_most_qos1_and_reports_ready(server) -> None:
     client.close()
 
 
-async def test_a_subscription_is_confirmed_after_a_pause(server) -> None:
-    """Nothing may be published to the mat before it knows that it is subscribed."""
-    broker, link, rec = server
-    broker.suback_delay = 0.2
-    client, _ = await _client(broker)
-    start = asyncio.get_running_loop().time()
-    subscription = asyncio.create_task(client.subscribe(CMD))
-    await asyncio.sleep(0.1)
-    assert not link.ready and rec.events == [("connected",)]
-    assert await subscription == b"\x01"
-    assert asyncio.get_running_loop().time() - start >= 0.2
-    await _until(lambda: link.ready)
-    assert rec.events == [("connected",), ("ready",)]
-    client.close()
-
-
-async def test_a_connection_that_was_replaced_during_the_pause_does_not_subscribe(server) -> None:
-    broker, link, _rec = server
-    broker.suback_delay = 0.2
-    old, _ = await _client(broker)
-    subscription = asyncio.create_task(old.subscribe(CMD))
-    await asyncio.sleep(0.05)
-    new, _ = await _client(broker)
-    await asyncio.sleep(0.3)
-    assert link.connected and not link.ready
-    subscription.cancel()
-    new.close()
-
-
 async def test_invalid_subscription_filter_is_refused(server) -> None:
     broker, link, _rec = server
     client, _ = await _client(broker)

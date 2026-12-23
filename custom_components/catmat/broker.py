@@ -20,7 +20,7 @@ import socket
 import struct
 from time import monotonic
 
-from .const import CONNECT_TIMEOUT, KEEPALIVE_GRACE, MAX_PACKET_SIZE, MAX_WRITE_BUFFER, SUBACK_DELAY
+from .const import CONNECT_TIMEOUT, KEEPALIVE_GRACE, MAX_PACKET_SIZE, MAX_WRITE_BUFFER
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -262,7 +262,7 @@ class _Session:
             elif packet_type in (PUBREC, PUBCOMP):
                 pass  # only meaningful for server QoS 2 publishes, which we never send
             elif packet_type == SUBSCRIBE:
-                await self._handle_subscribe(flags, body)
+                self._handle_subscribe(flags, body)
             elif packet_type == UNSUBSCRIBE:
                 self._handle_unsubscribe(flags, body)
             elif packet_type == PINGREQ:
@@ -345,7 +345,7 @@ class _Session:
         elif qos == 2:
             self.write(build_packet(PUBREC << 4, struct.pack("!H", packet_id)))
 
-    async def _handle_subscribe(self, flags: int, body: bytes) -> None:
+    def _handle_subscribe(self, flags: int, body: bytes) -> None:
         if flags != 0x02:
             raise _ProtocolError("bad SUBSCRIBE flags")
         reader = _Reader(body)
@@ -363,9 +363,8 @@ class _Session:
                 continue
             accepted.append(topic_filter)
             granted.append(min(requested, 1))
-        await asyncio.sleep(self.broker.suback_delay)
         link = self.link
-        if link is None:  # another connection took over meanwhile
+        if link is None:
             return
         was_ready = link.ready
         link.subscriptions.update(accepted)
@@ -392,7 +391,6 @@ class CatMatBroker:
 
     def __init__(self, host: str = "0.0.0.0", port: int = 18884) -> None:
         self.host = host
-        self.suback_delay = SUBACK_DELAY
         self._requested_port = port
         self._server: asyncio.Server | None = None
         self._links: dict[str, DeviceLink] = {}

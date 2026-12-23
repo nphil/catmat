@@ -7,7 +7,7 @@ from enum import StrEnum
 from homeassistant.const import Platform
 
 DOMAIN = "catmat"
-VERSION = "0.5.0b2"
+VERSION = "0.5.0"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -70,7 +70,7 @@ COMMAND_TRIES = 2
 CONFIRM_WAITS = (1.0, 1.2)  # for the mat's answer; a status request goes out in between
 
 # Control path (controls.py)
-QUIET = 2.5  # of silence after the mat's last SUBSCRIBE before anything is sent to it
+QUIET = 1.5  # of silence after the mat's last SUBSCRIBE before anything is sent to it; 0.3 fails, 0.6 works
 SUBSCRIBES_WITHIN = 15.0  # after a connect; later the mat will not do it by itself any more
 PROOF_TIMEOUT = 1.2  # for the answer to a status request
 RECONNECTS = 2  # fresh connections to try before Bluetooth
@@ -85,7 +85,6 @@ CLOCK_SYNC_TOLERANCE = 120  # like the vendor app
 CLOCK_SYNC_MIN_INTERVAL = 60.0
 
 # Broker
-SUBACK_DELAY = 0.0
 CONNECT_TIMEOUT = 10.0
 KEEPALIVE_GRACE = 1.5
 MAX_PACKET_SIZE = 65536

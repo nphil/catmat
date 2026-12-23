@@ -620,7 +620,7 @@ var gt="0.2.0";var Qr=/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;function zt(r,t){return`
   .panels { display: grid; }
   .panel { grid-area: 1 / 1; display: flex; flex-direction: column; gap: var(--lu-space-3); min-width: 0; }
   .panel[data-off] { visibility: hidden; }
-  input[type="time"] { min-height: var(--lu-target); box-sizing: border-box; padding: 0 var(--lu-space-3); border: 1px solid var(--lu-edge); border-radius: var(--lu-radius-control); background: var(--lu-tile); color: var(--lu-ink); font: inherit; font-size: var(--lu-type-body); color-scheme: light dark; }
+  input[type="time"] { min-height: var(--lu-target); box-sizing: border-box; padding: 0 var(--lu-space-3); border: 1px solid var(--lu-edge); border-radius: var(--lu-radius-control); background: var(--lu-tile); color: var(--lu-ink); font: inherit; font-size: var(--lu-type-body); }
   .sentence, .intro { margin: 0; font-size: var(--lu-type-label); line-height: 1.45; color: var(--lu-ink-2); }
   .sentence { color: var(--lu-ink); }
   .stairs { display: grid; grid-template-columns: repeat(4, 1fr); align-items: end; gap: var(--lu-space-2); height: 128px; font-variant-numeric: tabular-nums; font-size: var(--lu-type-label); }

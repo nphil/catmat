@@ -19,9 +19,22 @@ Conventions
 
 - Wi-Fi module: **ESP32-C2**, Espressif ESP-AT vendor build `Bin version:1.0.2(esp32c2)`, IDF v5.3.2, compiled
   2026-09-11 (`AT+GMR` over Bluetooth). Bluetooth AT works while the mat is on Wi-Fi.
-- **Commands reach the heater only after an `AT+MQTTSUB` over Bluetooth in the current MQTT session** that is answered with
-  `+MQTTSUB:OK`. Subscriptions the module restores by itself after a reconnect are acknowledged (PUBACK) but not passed on,
-  and `ALREADY SUBSCRIBE` leaves it like that; `AT+MQTTUNSUB` first. After that, any subscribed topic works.
+- **Right after connecting, the mat needs silence.** It subscribes by itself 0.1 to 1.2 s after the connect. A message that
+  reaches it in the next half second leaves it deaf: connected, reporting, acknowledging every message (PUBACK), obeying
+  none, until it subscribes again. Measured with over 40 forced reconnects:
+
+  | First message after the mat's last SUBSCRIBE | Obeys commands |
+  |---|---|
+  | after 0.6, 1.0, 1.5 or 2.5 s | 23 of 23, without Bluetooth |
+  | after 0.3 s | 0 of 5 at the first connection, after 1 or 2 new ones 3 of 5 |
+  | at once and steadily, 4 a second | never, 0 of 5 |
+
+  The same holds after a subscription over Bluetooth: 4 of 4 with silence, 0 of 3 without.
+  [INFERENCE] The heater controller waits on its serial line for the module's `+MQTT…SUB:OK` and loses it when a message
+  comes in between. The vendor's cloud is 200 ms away and asks later, so its app does not run into this.
+- Over Bluetooth, `AT+MQTTUNSUB` and then `AT+MQTTSUB` subscribe it again. `+MQTTSUB:OK` comes before the SUBSCRIBE has
+  reached the broker, and a second SUBSCRIBE follows 0.1 to 0.2 s after the first was confirmed. `ALREADY SUBSCRIBE` renews
+  nothing. The mat keeps every topic it was ever given (also old ones) and obeys on any of them.
 - The mat **reports every 6.03 s** by itself (24 bytes, trailer `BB`). It answers every command and every request
   `55AA070000CC` with a report after 0.1 to 0.6 s, so an answered request proves the path.
 - When Wi-Fi is lost the module says nothing and its TCP connection stays open. It retried every 60 s as shipped
@@ -269,7 +282,7 @@ The vendor cloud and the internet are not needed. The app has no Wi-Fi update pa
 
 ## 6. Open questions
 
-1. Why the module does not pass messages on after it subscribed by itself, and the meaning of the `1000` in `AT+MQTTSUB`.
+1. The meaning of the `1000` in `AT+MQTTSUB`. [INFERENCE] The milliseconds between two rounds of subscribing.
 2. Length of the Sleep steps after the first (1 h measured) and the factory values of the stages.
 3. Whether the timer takes `0` (the app never sends it).
 4. How the vendor cloud derives `isOnline`, and whether its broker separates devices.

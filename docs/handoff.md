@@ -15,7 +15,8 @@ Rollback version: v0.4.0 (reads the same entry; the new file `.storage/catmat.<e
 |---|---|---|
 | 74 disconnects, noticed after 80 s on average and up to 180 s | only a closed socket counted, and a lost Wi-Fi link does not close it | silence for 20 s counts |
 | 101 times every entity `unknown`, dozens of gaps | state was dropped with every connection | last values stay for 2 minutes |
-| Controls called ready although they were not | a Bluetooth reply was trusted (`ALREADY SUBSCRIBE`) | proven by answered status requests |
+| Buttons dead after a reconnect, Bluetooth needed every time | **the status request itself, sent while the mat was subscribing, made it deaf** | 1.5 s of silence first; 23 of 23 forced reconnects worked at once, without Bluetooth |
+| Controls called ready although they were not | the mat's "OK" over Bluetooth was trusted | proven by answered status requests |
 | 15,104 flips between heating and idle | every step of the thermostat's one-degree saw-tooth was passed on | steadied (`steady.py`) |
 | The nightly run was lost after each power cut | the mat forgets schedule, clock and unit | put back from `memory.py` |
 | Temperature 122 or 131 °F after Fast heat | the mat does not return to the old target | target put back, only downwards |
@@ -23,7 +24,9 @@ Rollback version: v0.4.0 (reads the same entry; the new file `.storage/catmat.<e
 
 ## Next step
 
-Nothing is pending. Worth a look after the next real power cut: `sensor.…_last_power_cut` should say `settings_restored: true`.
+Nothing is pending. Verified live on 2026-12-23: every control (0.1 to 0.6 s until the mat confirmed it), a change sent during a cut
+connection, ten changes at once, Fast heat and Sleep on, off and stopped, card at phone and desktop width. Verified in tests only:
+putting the settings back after a power cut. After the next real one `sensor.…_last_power_cut` should say `settings_restored: true`.
 
 The controller stays closed and on stock firmware. [Closed-case evidence](hardware.md#firmware-dumps--esphome-feasibility):
 no verified installer, backup or recovery method. The manufacturer is not an option. What would reopen this is an

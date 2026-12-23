@@ -46,7 +46,7 @@ degree while holding.
 | `connection` | Card |
 | --- | --- |
 | `online` | normal |
-| `enabling` | normal, buttons stay live; after 5 s a "Still getting the buttons ready" notice with Try again |
+| `enabling` | normal, buttons stay live; after 15 s a "Still getting the buttons ready" notice with Try again |
 | `no_controls` | readings stay, buttons disabled, notice with Try again |
 | `reconnecting` | last values, picture and headline softened |
 | `no_wifi`, `no_power`, `offline` | picture grey, no number, no main button and no how-long row (the card gets shorter), unknown values not guessed |

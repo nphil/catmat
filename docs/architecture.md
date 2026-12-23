@@ -16,7 +16,7 @@ Binding specs: [contract.md](contract.md) (entities and state rules the card rel
 | `broker.py` | The embedded MQTT server (`CatMatBroker`, `DeviceLink`, `_Session`): MQTT 3.1.1 and 3.1 subset, only logins registered as `DeviceLink`s. Not a general broker. |
 | `shared.py` | One broker per Home Assistant run, counted by config entries and running config flows. The port is global (`PortMismatchError`). |
 | `mat.py` | `CatMatDevice`, the runtime model of one mat: is it there, what does it report, did it do what it was told, and what is to be put right. |
-| `controls.py` | `Controls`: proves that commands reach the heater, and repairs the path over Bluetooth. |
+| `controls.py` | `Controls`: keeps silent while the mat subscribes, proves that commands reach the heater, and repairs the path. |
 | `steady.py` | `Steady`: the shown temperature and "warming up or holding", without the flicker of the mat's own thermostat. |
 | `memory.py` | `Memory` on disk (`.storage/catmat.<entry id>`): what the mat forgets in a power cut. |
 | `provisioning.py` | The only place that opens a Bluetooth link: setup, and the AT dialogue behind `Controls` and `catmat.send_at`. One link at a time per mat, always released in `finally`. |
@@ -42,21 +42,24 @@ Nothing old is shown after a Home Assistant restart: entities stay `unavailable`
 
 ## The control path (`controls.py`)
 
-The mat's Wi-Fi module (ESP32-C2, vendor ESP-AT 1.0.2) passes MQTT messages on to the heater controller only after an
-`AT+MQTTSUB` sent **over Bluetooth in the current MQTT session**. After every reconnect it subscribes by itself and
-acknowledges every message, but passes nothing on. Therefore:
+After every connect the mat subscribes to its command topic by itself, in several rounds about a second apart. **A message
+sent to it in that time makes it miss its own confirmation.** It then stays connected, reports, acknowledges every message
+and obeys none, until it subscribes again. [wifi-cloud.md](wifi-cloud.md#link) has the measurements. Versions up to 0.4 asked
+for the status at exactly that moment, and then repaired the damage over Bluetooth. Now:
 
-1. After each connect, wait for the mat's own subscription (at most 2 s), then ask for the status twice. Two answers
-   within 1.2 s each prove the path. One is not enough, because it could be the mat's own report.
-2. No answer: `AT+MQTTUNSUB` and `AT+MQTTSUB` over Bluetooth (local adapter or proxy), then ask again. Only `+MQTTSUB:OK`
-   counts. `ALREADY SUBSCRIBE` means nothing was switched on.
-3. Failed attempts repeat after 2, 5, 10, 20, 30, then every 60 s. While no Bluetooth proxy hears the mat, it looks again
-   every 2 s for a minute, then every 15 s. After 90 s without success `connection` becomes `no_controls` and a Repair
-   issue appears; it keeps trying.
-4. Working controls are checked again every 10 minutes, and right after a command got no answer.
+1. Send nothing until the mat has not subscribed for 1.5 s. Controls work 2 to 3 s after a connect.
+2. Ask for the status twice. Two answers within 1.2 s each prove the path. One is not enough, because it could be the
+   mat's own report.
+3. No answer: close the connection. The mat opens a new one within seconds and starts over. Twice.
+4. Still none: `AT+MQTTUNSUB` and `AT+MQTTSUB` over Bluetooth, silence, ask again. Without Bluetooth in range, a new
+   connection instead. The pauses between these attempts grow from 1 to 60 s.
+5. After 90 s without success `connection` becomes `no_controls` and a Repair issue appears. It keeps trying.
+6. Working controls are checked every 10 minutes, and right after a command got no answer.
 
-The first Bluetooth visit also shortens the module's Wi-Fi retry from 60 to 5 s (`AT+CWRECONNCFG=5,0`, kept by the module)
-and reads its version, once.
+Only `+MQTTSUB:OK` counts over Bluetooth; `ALREADY SUBSCRIBE` means nothing was renewed. The module says OK before its
+SUBSCRIBE has reached the broker, so the silence counts from the later of the two. The first Bluetooth visit also shortens
+the module's Wi-Fi retry from 60 to 5 s (`AT+CWRECONNCFG=5,0`, kept by the module) and reads its version. Setup does the
+former as well.
 
 ## Commands (`mat.py`)
 
@@ -133,7 +136,8 @@ while a mat is set up. Entries from 0.1.x move to the topic shape above on load.
 
 `/data/home/.cache/kestrel-ha-venv/bin/python -m pytest -q` (Home Assistant 2026.12.2 harness, about 2 minutes). Sockets are
 real. `tests/fake_mqtt.py` has an independent MQTT client and `FakeMat`, which behaves as measured on the real one:
-deaf until the Bluetooth subscription, wiped by a power cut, stuck at 50 or 55 °C after Fast heat.
+deaf when somebody talks to it while it subscribes, wiped by a power cut, stuck at 50 or 55 °C after Fast heat. Its fixture ends
+every test with "nobody disturbed it".
 `tests/fake_ble.py` is the Wi-Fi module behind the setup dialogue.
 
 | File | Covers |

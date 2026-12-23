@@ -30,8 +30,8 @@ Both sides MUST keep these keys stable. All entities use `has_entity_name = True
 | Value | Meaning | Other entities |
 |---|---|---|
 | `online` | talking, controls work | live |
-| `enabling` | talking; controls are being switched on (normally 1 to 3 s after a reconnect) | live |
-| `no_controls` | talking, but controls could not be switched on over Bluetooth; it keeps trying | live |
+| `enabling` | talking; the mat is still getting ready to take commands (normally a few seconds after a reconnect) | live |
+| `no_controls` | talking, but it has not taken commands for over 90 s; Home Assistant keeps trying | live |
 | `reconnecting` | nothing heard for 20 s, or the link just dropped | last values, for at most 2 min |
 | `no_wifi` | gone for over 2 min, but its Bluetooth is heard: it has power | `unavailable` |
 | `no_power` | gone for over 2 min and Bluetooth is silent too | `unavailable` |

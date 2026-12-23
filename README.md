@@ -5,8 +5,8 @@ Bluetooth name `SK-PetPad-01`). No vendor cloud, no account, no app, no MQTT add
 
 > Status: working on one real unit (Wi-Fi module firmware 1.0.2). Everything below was tested on it.
 >
-> The mat's Wi-Fi module only passes commands to the heater after a short Bluetooth step each time it reconnects. CatMat
-> does that by itself, usually within three seconds, so a Bluetooth adapter or ESPHome Bluetooth proxy must stay in range.
+> Bluetooth is needed for setup. After that everything runs over Wi-Fi; CatMat uses Bluetooth only as a second way in when
+> the mat does not listen.
 
 ## How it works
 
@@ -46,7 +46,7 @@ then accept the discovered "SK-PetPad" device under **Settings → Devices & ser
 | Last power cut | When, and whether the settings were put back |
 
 Advanced actions: `catmat.send_frame` (send any frame) and `catmat.send_at` (talk to the mat's Wi-Fi module over
-Bluetooth); see [docs/architecture.md](docs/architecture.md#advanced-actions-protocol-testing-full-access).
+Bluetooth); see [docs/architecture.md](docs/architecture.md#advanced-actions).
 
 Card: `custom:catmat-card` is registered automatically.
 

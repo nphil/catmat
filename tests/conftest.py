@@ -16,7 +16,6 @@ from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
-from custom_components.catmat import broker as broker_module
 from custom_components.catmat import controls as controls_module
 from custom_components.catmat import mat as mat_module
 from custom_components.catmat import provisioning
@@ -97,7 +96,6 @@ def ble_side(monkeypatch: pytest.MonkeyPatch) -> FakeBluetooth:
     )
     monkeypatch.setattr(mat_module, "bluetooth", SimpleNamespace(async_last_service_info=fake.last_service_info))
     for module, name, value in (
-        (broker_module, "SUBACK_DELAY", 0),
         (controls_module, "QUIET", 2 * FakeMat.SETTLES_IN),
         (controls_module, "SUBSCRIBES_WITHIN", 0.5),
         (controls_module, "PROOF_TIMEOUT", 0.3),
