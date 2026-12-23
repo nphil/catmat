@@ -1,4 +1,4 @@
-"""Link state: is the mat's MQTT session to Home Assistant open?"""
+"""Is the mat talking to Home Assistant, and do its controls work?"""
 
 from __future__ import annotations
 
@@ -33,11 +33,11 @@ class CatMatConnected(CatMatEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool:
-        return self._device.connected
+        return self._device.talking
 
 
 class CatMatControlsReady(CatMatEntity, BinarySensorEntity):
-    """The mat's Wi-Fi module forwards commands to the heater (armed over Bluetooth this session)."""
+    """Commands reach the heater: the mat answered a status request (see controls.py)."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
@@ -46,4 +46,4 @@ class CatMatControlsReady(CatMatEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool:
-        return self._device.commands_ready and self._device.link.ready
+        return self._device.controls.ready

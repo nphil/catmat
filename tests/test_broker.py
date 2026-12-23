@@ -149,6 +149,35 @@ async def test_subscribe_grants_at_most_qos1_and_reports_ready(server) -> None:
     client.close()
 
 
+async def test_a_subscription_is_confirmed_after_a_pause(server) -> None:
+    """Nothing may be published to the mat before it knows that it is subscribed."""
+    broker, link, rec = server
+    broker.suback_delay = 0.2
+    client, _ = await _client(broker)
+    start = asyncio.get_running_loop().time()
+    subscription = asyncio.create_task(client.subscribe(CMD))
+    await asyncio.sleep(0.1)
+    assert not link.ready and rec.events == [("connected",)]
+    assert await subscription == b"\x01"
+    assert asyncio.get_running_loop().time() - start >= 0.2
+    await _until(lambda: link.ready)
+    assert rec.events == [("connected",), ("ready",)]
+    client.close()
+
+
+async def test_a_connection_that_was_replaced_during_the_pause_does_not_subscribe(server) -> None:
+    broker, link, _rec = server
+    broker.suback_delay = 0.2
+    old, _ = await _client(broker)
+    subscription = asyncio.create_task(old.subscribe(CMD))
+    await asyncio.sleep(0.05)
+    new, _ = await _client(broker)
+    await asyncio.sleep(0.3)
+    assert link.connected and not link.ready
+    subscription.cancel()
+    new.close()
+
+
 async def test_invalid_subscription_filter_is_refused(server) -> None:
     broker, link, _rec = server
     client, _ = await _client(broker)
@@ -332,6 +361,20 @@ async def test_unregister_drops_the_connection_without_callbacks(server) -> None
     assert rec.events == [("connected",)]
     other, (_p, rc) = await _client(broker)  # login is gone
     assert rc == 5
+
+
+async def test_a_dropped_mat_is_told_apart_from_an_unregistered_one(server) -> None:
+    broker, link, rec = server
+    client, _ = await _client(broker)
+    await client.subscribe(CMD)
+    broker.drop(link)
+    assert await client.at_eof()
+    assert rec.events == [("connected",), ("ready",), ("disconnected",)]
+    broker.drop(link)  # nothing left to close
+    assert len(rec.events) == 3
+    again, result = await _client(broker)
+    assert result == (0, 0)  # it may come back
+    again.close()
 
 
 async def test_close_drops_everything_and_is_idempotent(server) -> None:

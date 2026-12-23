@@ -1,19 +1,17 @@
-/** Loading this module registers `custom:catmat-card` and the few toolkit elements it uses (as <catmat-lu-...>). */
-import { LuButton, LuRoot, LuSegmented, LuSheet, LuStepper, defineElements } from "lucent-ha";
-import { CatmatCard } from "./catmat-card.ts";
-import { CatmatCardEditor } from "./catmat-editor.ts";
-import { CatmatDial } from "./dial.ts";
+// Registration only. The toolkit elements take the card's own prefix, so another bundle's lucent-ha cannot clash.
+import { LuButton, LuChoice, LuRoot, LuSetting, LuSheet, LuStepper, LuSwitch, defineElements } from "lucent-ha";
+import { CatmatCard } from "./card.ts";
+import { CatmatDay } from "./ui/day.ts";
+import { CatmatDial } from "./ui/dial.ts";
+import { CatmatCardEditor } from "./ui/editor.ts";
 
-defineElements("catmat", [LuButton, LuRoot, LuSegmented, LuSheet, LuStepper]);
+defineElements("catmat", [LuRoot, LuButton, LuSwitch, LuSetting, LuSheet, LuStepper, LuChoice]);
 
-if (!customElements.get("catmat-dial")) customElements.define("catmat-dial", CatmatDial);
-if (!customElements.get("catmat-card")) {
-  customElements.define("catmat-card", CatmatCard);
-  customElements.define("catmat-card-editor", CatmatCardEditor);
+for (const [tag, element] of [["catmat-dial", CatmatDial], ["catmat-day", CatmatDay], ["catmat-card-editor", CatmatCardEditor], ["catmat-card", CatmatCard]] as const) {
+  if (!customElements.get(tag)) customElements.define(tag, element);
 }
 
-const w = window as unknown as { customCards?: unknown[] };
-w.customCards = w.customCards ?? [];
-if (!w.customCards.some((card) => (card as { type?: string }).type === "catmat-card")) {
-  w.customCards.push({ type: "catmat-card", name: "CatMat heated bed", description: "Temperature, heating modes, timer and schedule for a DiroPet heated cat bed.", preview: true });
+const registry = window as unknown as { customCards?: { type: string; name: string; description: string; preview: boolean }[] };
+if (!registry.customCards?.some((card) => card.type === "catmat-card")) {
+  (registry.customCards ??= []).push({ type: "catmat-card", name: "CatMat heated bed", description: "Warm the cat's bed, see how warm it is and set its schedule.", preview: true });
 }

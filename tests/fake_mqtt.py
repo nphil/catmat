@@ -150,9 +150,15 @@ class MqttClient:
 # A simulated mat
 # ----------------------------------------------------------------------------------------------
 
+QUERY = bytes.fromhex("55AA070000CC")
+
 
 class FakeMat(MqttClient):
-    """Speaks the mat's MQTT side: subscribes, answers `55AA07` queries with a status frame, applies commands."""
+    """Behaves like the real mat, as measured on it on 2026-12-23 (docs/wifi-cloud.md, "What the mat does by itself").
+
+    It reports only when a test calls `push_status` (the real one does so every 6 s), and it is deaf until
+    `subscribe_over_bluetooth`: MQTT messages are acknowledged and go nowhere.
+    """
 
     def __init__(self, mac: str = "00005e005314", password: str = "pw") -> None:
         super().__init__()
@@ -163,22 +169,25 @@ class FakeMat(MqttClient):
         self.command_topic = f"device/SK-PetPad-01{colon}/command"
         self.status_topic = f"device/SK-PetPad-01{colon}/status"
         self.received: list[bytes] = []
-        self.reply_to_query = True
-        self.status_after_command = False
+        self.listening = False  # messages reach the heater controller
+        self.always_listening = False  # a mat that needs no Bluetooth
+        self.refuses: set[int] = set()  # opcodes it does not obey
         self.running = False
-        self.target = 40
+        self.target = 38
         self.measured = 25
         self.fahrenheit = False
         self.fast_heat = False
         self.sleep = False
-        self.timer = (0, 0)
+        self.preset = self.timer = (6, 59)  # 7 h: the mat counts down at once
         now = dt_util.now()  # Home Assistant's local time, so the integration sees a correct clock
         self.clock = (now.hour, now.minute)
         self.stages = [50, 45, 40, 35]
         self.schedule = [22, 0, 8, 0, 1, 0]  # sh sm dh dm repeat enabled
+        self._normal = self.target
         self._task: asyncio.Task | None = None
 
     async def go_online(self, port: int, *, subscribe: bool = True, **connect_kwargs) -> None:
+        self.listening = self.always_listening
         rc = await self.connect(port, self.client_id, self.username, self.password, **connect_kwargs)
         assert rc[1] == 0, rc
         if subscribe:
@@ -192,6 +201,21 @@ class FakeMat(MqttClient):
             self._task = None
         self.close()
 
+    def subscribe_over_bluetooth(self) -> None:
+        """`AT+MQTTUNSUB` and `AT+MQTTSUB`: the module renews its MQTT subscription, and from then on it passes messages on."""
+        topic = _s(self.command_topic)
+        self.send(_packet(0xA2, struct.pack("!H", 21) + topic))
+        self.send(_packet(0x82, struct.pack("!H", 22) + topic + b"\x01"))
+        self.listening = True
+
+    def lose_power(self) -> None:
+        """What a power cut wipes: the whole schedule, the clock, the display unit and the reading."""
+        self.running = self.fast_heat = self.sleep = self.listening = False
+        self.measured = 0
+        self.clock = (0, 0)
+        self.fahrenheit = False
+        self.schedule = [0] * 6
+
     async def at_eof(self, timeout: float = 3.0) -> bool:
         """The serving task ends when the broker closes the connection (it owns the reader)."""
         if self._task is None:
@@ -203,10 +227,9 @@ class FakeMat(MqttClient):
         return True
 
     def frame(self) -> bytes:
-        s = self.schedule
         return bytes(
             [0xAA, 0x55, 0x01, int(self.running), self.target, self.measured, int(self.fahrenheit),
-             int(self.fast_heat), int(self.sleep), *self.timer, *self.clock, *self.stages, *s, 0xCC]
+             int(self.fast_heat), int(self.sleep), *self.timer, *self.clock, *self.stages, *self.schedule, 0xCC]
         )  # fmt: skip
 
     def push_status(self) -> None:
@@ -215,33 +238,49 @@ class FakeMat(MqttClient):
     async def _serve(self) -> None:
         try:
             while True:
-                topic, payload, _qos, _pid = await self.next_publish(timeout=3600)
+                _topic, payload, _qos, _pid = await self.next_publish(timeout=3600)
                 self.received.append(payload)
-                if payload == bytes.fromhex("55AA070000CC"):
-                    if self.reply_to_query:
-                        self.push_status()
+                if not self.listening:
                     continue
-                self.apply(payload)
-                if self.status_after_command:
-                    self.push_status()
+                if payload != QUERY:
+                    if payload[2] in self.refuses:
+                        continue
+                    self.apply(payload)
+                self.push_status()
         except (asyncio.IncompleteReadError, ConnectionError, asyncio.CancelledError):
             return
+
+    def _end_sleep(self) -> None:
+        if self.sleep:
+            self.sleep, self.target, self.timer = False, self._normal, self.preset
 
     def apply(self, frame: bytes) -> None:
         assert frame[:2] == b"\x55\xaa" and frame[-1] == 0xCC, frame.hex()
         op, args = frame[2], list(frame[3:-1])
         if op == 0x01:
-            self.running = bool(args[0])
+            if args[0] and not self.running:
+                self.running, self.timer = True, self.preset
+                self.fast_heat = self.target == 55  # a target left by Fast heat makes the next run a Fast one
+            elif not args[0]:
+                self._end_sleep()
+                self.running = self.fast_heat = False
         elif op == 0x02:
-            self.target = args[0]
+            self._end_sleep()
+            self.fast_heat = False
+            self.target = self._normal = args[0]
         elif op == 0x03:
             self.fahrenheit = bool(args[0])
         elif op == 0x04:
-            self.fast_heat = bool(args[0])
+            self._end_sleep()
+            self.fast_heat = bool(args[0]) and self.running  # does not start a mat that is off
+            self.target = 55 if args[0] else 50
         elif op == 0x05:
-            self.timer = (args[0], 0)
+            self.preset = self.timer = (args[0] - 1, 59)
         elif op == 0x06:
-            self.sleep = bool(args[0])
+            if not args[0]:
+                self._end_sleep()
+            elif self.running:
+                self.sleep, self.fast_heat, self.target, self.timer = True, False, self.stages[0], (7, 59)
         elif op == 0x08:
             self.schedule = args
         elif op == 0x10:
@@ -253,4 +292,4 @@ class FakeMat(MqttClient):
 
     def commands(self) -> list[str]:
         """Received frames as upper-case hex, excluding queries."""
-        return [f.hex().upper() for f in self.received if f != bytes.fromhex("55AA070000CC")]
+        return [f.hex().upper() for f in self.received if f != QUERY]

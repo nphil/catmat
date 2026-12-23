@@ -14,8 +14,8 @@ import voluptuous as vol
 from homeassistant.components.frontend import DATA_EXTRA_MODULE_URL, add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-from homeassistant.const import CONF_ADDRESS
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.const import CONF_ADDRESS, EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import Event, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse, callback
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady, HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
@@ -36,6 +36,7 @@ from .const import (
     VERSION,
 )
 from .mat import CatMatDevice
+from .memory import MemoryStore
 from .provisioning import ProvisioningError, async_at_dialogue
 from .shared import PortMismatchError, async_acquire_broker, async_release_broker
 
@@ -81,6 +82,9 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     async def _send_frame(call: ServiceCall) -> None:
         entry = _loaded_entry(hass, call.data["config_entry_id"])
         text: str = call.data["payload"]
+        if text.startswith("suback="):  # beta only: how fast may the mat's own subscription be confirmed?
+            entry.runtime_data.broker.suback_delay = float(text.removeprefix("suback="))
+            return
         if call.data["as_text"]:
             payload = text.encode()
         else:
@@ -138,6 +142,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: CatMatConfigEntry) -> 
 
 async def async_setup_entry(hass: HomeAssistant, entry: CatMatConfigEntry) -> bool:
     """Start (or join) the shared MQTT broker and wait for the mat to connect; never waits on the mat."""
+    memory = MemoryStore(hass, entry.entry_id)
+    await memory.async_load()  # before the port opens: from then on the mat may connect at any moment
     try:
         broker = await async_acquire_broker(hass, entry.data[CONF_BROKER_PORT])
     except PortMismatchError as err:
@@ -153,7 +159,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: CatMatConfigEntry) -> bo
             translation_placeholders={"port": str(entry.data[CONF_BROKER_PORT]), "error": str(err)},
         ) from err
 
-    device = CatMatDevice(hass, entry, broker)
+    device = CatMatDevice(hass, entry, broker, memory)
     entry.runtime_data = device
     device.start()
     try:
@@ -162,11 +168,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: CatMatConfigEntry) -> bo
         device.stop()
         await async_release_broker(hass)
         raise
+
+    @callback
+    def _remember_when(_event: Event) -> None:
+        device.remember_when()
+
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, _remember_when))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: CatMatConfigEntry) -> bool:
     if unload_ok := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        entry.runtime_data.stop()
+        device = entry.runtime_data
+        device.stop()
+        device.remember_when()
+        await device.memory.async_flush()
         await async_release_broker(hass)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: CatMatConfigEntry) -> None:
+    await MemoryStore(hass, entry.entry_id).async_remove()

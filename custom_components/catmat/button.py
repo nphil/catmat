@@ -27,6 +27,4 @@ class CatMatRefresh(CatMatEntity, ButtonEntity):
         super().__init__(device, "refresh")
 
     async def async_press(self) -> None:
-        if not self._device.commands_ready:
-            self._device.async_arm()  # also re-enables the controls if Bluetooth arming had failed
-        await self._device.async_query()
+        await self._device.async_refresh()

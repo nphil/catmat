@@ -2,8 +2,8 @@
 
 Scope: how the Syncker Android app (Flutter, AOT) provisions and runs the "PetPad" (BLE name `SK-PetPad-01`)
 over Wi-Fi, and whether the mat can be pointed at a local MQTT broker.
-Method: **static analysis only** (Blutter output of `libapp.so`, jadx of the Java shell). No traffic was sent
-to the mat, the vendor cloud or any other host.
+Method: static analysis of the app (Blutter output of `libapp.so`, jadx of the Java shell), corrected by measurements on a
+real mat where marked live. Nothing was sent to the vendor cloud.
 
 Conventions
 - Paths are relative to `apk/blutter_out/asm/Syncker/` (Blutter). `0x…` is a code address in `libapp.so`
@@ -13,17 +13,42 @@ Conventions
 - Dart AOT folds identical code; several PetPad methods in the controller call `PetBedDevice::*` addresses.
   The PetPad frames are therefore the same as the PetBed frames. [INFERENCE]
 
-## Live results (2026-12-15, the owner's mat) — these override static conclusions below
+## Live results on a real mat (2026-12-15 and 2026-12-23): these override the static conclusions below
+
+### Link
 
 - Wi-Fi module: **ESP32-C2**, Espressif ESP-AT vendor build `Bin version:1.0.2(esp32c2)`, IDF v5.3.2, compiled
   2026-09-11 (`AT+GMR` over Bluetooth). Bluetooth AT works while the mat is on Wi-Fi.
-- **Commands reach the heater only after an `AT+MQTTSUB` over Bluetooth in the current MQTT session.** Subscriptions the
-  module restores by itself after a reconnect are acknowledged (PUBACK) but not forwarded to the controller. Once armed,
-  any subscribed topic works. (An earlier note here blamed the topic shape; a fresh subscription explained that test.)
-- The mat **pushes a 24-byte status frame every ~6.03 s** by itself (trailer `BB`), not only on query.
-- Temperature commands take **any integer °C 27–55** (29, 31, 33 tested), not just the controller's 12 button levels.
-- `55AA010000CC` / `55AA010100CC` switch heating off / on (controller confirmed). `55AA0300`/`0301` set °C/°F.
-- Status bytes 9/10 are the remaining auto-off time (h, min), counting down.
+- **Commands reach the heater only after an `AT+MQTTSUB` over Bluetooth in the current MQTT session** that is answered with
+  `+MQTTSUB:OK`. Subscriptions the module restores by itself after a reconnect are acknowledged (PUBACK) but not passed on,
+  and `ALREADY SUBSCRIBE` leaves it like that; `AT+MQTTUNSUB` first. After that, any subscribed topic works.
+- The mat **reports every 6.03 s** by itself (24 bytes, trailer `BB`). It answers every command and every request
+  `55AA070000CC` with a report after 0.1 to 0.6 s, so an answered request proves the path.
+- When Wi-Fi is lost the module says nothing and its TCP connection stays open. It retried every 60 s as shipped
+  (`AT+CWRECONNCFG?` → `60,0`); CatMat sets `5,0`.
+
+### What the mat does by itself
+
+| Situation | Behaviour |
+|---|---|
+| Off | Takes a new target and timer for the next run. Its reading stays at the last run's value, also in the first reports of a new run. |
+| Timer | `N` hours read `(N-1):59` at once. Counts down by minutes; the last minute reads `0:00`. The first report after a run reads `255:59`, the next one shows the timer of the next manual run. |
+| Thermostat | Warms up at about 8 °C a minute, then saws by 1 °C around the target, 20 to 50 s each way. |
+| Fast heat on (`0401`) | Target 55 °C, ends Sleep. **While off it does not start**, but the target becomes 55 °C. |
+| Fast heat off (`0400`), or ends | Target 50 °C, not the old one, also when the mat is off. |
+| Stop during Fast heat | Target stays at 55 °C, and the next run, a scheduled one included, **starts in Fast heat**. Setting a target clears that. |
+| Sleep on (`0601`) | Target = stage 1, timer 8 h, ends Fast heat; the first step comes after 1 h. Does nothing while off. |
+| Sleep off, or a stop during Sleep | Puts the old target and timer back. |
+| Setting a target during either | Ends that mode. |
+| Schedule | Starts a run of the set length when the clock shows the start minute. Switching it on inside its window does not start it, and a stopped scheduled run stays off. |
+| Clock | 24 h. `10hhmm` starts the minute at zero seconds. |
+| Power cut | Loses the whole schedule (all six fields read 0), the clock (restarts at 00:00) and the display unit (°C). Comes back switched off with a reading of 0. Keeps target, timer and Sleep temperatures. |
+
+### Values
+
+- Targets: **any integer 27 to 55 °C** is taken (29, 31, 33 tested). The 12 levels exist only on the controller's buttons.
+- `55AA0100`/`0101` switch heating off and on; `55AA0300`/`0301` the display between °C and °F.
+- Status bytes 9 and 10 are the remaining time during a run, and the length of the next manual run while off.
 
 ## 0. Key finding (read first)
 
@@ -33,7 +58,7 @@ Conventions
 | 2 | All heating **control and status** go over **MQTT** (plain TCP) through the vendor broker, via `PetPadDevice`. | `wifiDevice/PetPadInfo.dart` (class `PetPadDevice extends WifiDevice`); `pages/home/device/petHeatingPad/petHeatingPad_controller.dart` uses `MqttDeviceManager.getDeviceAs` |
 | 3 | The mat's firmware accepts an arbitrary broker host/port and credentials as AT text from the app. The app hardcodes the vendor values; nothing in the BLE path authenticates the writer. | `connectMqtt` 0xe49bc0, `configMqttUser` 0xe49cd8 |
 | 4 | The Wi-Fi module speaks an **ESP-AT-compatible** dialect, plus two non-standard additions (`+MQTTAUTOSUB`, `AT+MQTTPUBSET`). | strings in `apk/libapp.strings` lines 12437, 15771, 22426, 37978 |
-| 5 | The app has **no firmware download API** and **no PetPad OTA**. Its OTA page supports only JieLi BLE OTA for a hardcoded device allow-list (not the PetPad). | `pages/user/firmwareUpgrade/firmware_upgrade_controller.dart` ctor 0xbd1524 |
+| 5 | No PetPad download or update path found in Syncker 1.4.1. Its local-file updater requires a JieLi service missing from the mat. | Section 4 and [connected discovery](ble-protocol.md#21-table-of-uuids) |
 
 ## 1. Provisioning (BLE → AT lines → Wi-Fi + MQTT config)
 
@@ -130,7 +155,7 @@ into an upper-case hex string and matched on the prefix.
 |---|---|---|
 | Query base data (sent on connect and when the controller opens, never periodically) | `55AA070000CC` | `PetBedDevice::queryBaseData` 0x834834; callers `on_mqtt_device_connected_success.dart` 0xa062b8/0xa06320/0xa06388 and the controller init 0x83493c |
 | Set target temperature | `55AA02` `H(temp)` `00CC` | `temperatureSettingControl` (PetPad) 0x9f7704 |
-| Start / pause (the only power-like command in the app; the UI "On/Off" button sends it) | `55AA010100CC` = on / start, `55AA010000CC` = off / pause. Live test: neither changed a heating mat, so the PetPad firmware may ignore it (see 2.7) | `startPauseControl` 0xc4a734 (the only `55AA01` builder reachable from the PetPad controller); `updateIsOn` 0xc4f5f0 |
+| Start / pause (the only power-like command in the app; the UI "On/Off" button sends it) | `55AA010100CC` = on / start, `55AA010000CC` = off / pause. Both work (live) | `startPauseControl` 0xc4a734 (the only `55AA01` builder reachable from the PetPad controller); `updateIsOn` 0xc4f5f0 |
 | Temperature unit (C/F) | `55AA030000CC` / `55AA030100CC` | `temperatureUnitSwitching` 0xc4cb10 |
 | Fast heat on/off | `55AA040100CC` / `55AA040000CC` | `fastHeatControl` 0xc4a1e8 |
 | Timer | `55AA05` `H(x)` `00CC` | `setTimer` (PetPad) 0xc4fe94 |
@@ -150,8 +175,8 @@ Field names are the app's UI semantics taken from the controller; offsets are `R
 |---|---|---|---|---|
 | 0–1 | `AA 55` | – | magic | `handleStatusMessage` 0xf34610 |
 | 2 | `01` | – | message type: base data | same |
-| 3 | `01` = true | `field_17` | "on" flag that drives the power icon (start/pause). Live: it did not follow `55AA0100/01` on a heating mat, see 2.7 | `startPauseControl`; controller `updateIsOn` 0xc4f5f0; `parseBaseData` 0xf3474c |
-| 4 | int, °C | `field_27` | target temperature, integer °C as the mat reports it. The mat quantizes requests to its own 2.5 °C levels (see 2.7), so this is not always the value last sent | `parseBaseData` 0xf34790 (hex → int → double, no scaling) |
+| 3 | `01` = true | `field_17` | "on" flag that drives the power icon (start/pause). Follows `55AA0100/01` (live) | `startPauseControl`; controller `updateIsOn` 0xc4f5f0; `parseBaseData` 0xf3474c |
+| 4 | int, °C | `field_27` | target temperature, integer °C, exactly as sent (live) | `parseBaseData` 0xf34790 (hex → int → double, no scaling) |
 | 5 | int | `field_2b` | measured (current) temperature, °C. This is the big centre number in the UI | `CircleTemperatureWidget.build` 0x9f6830 |
 | 6 | `00` = true | `field_23` | unit flag: `00` = °C, `01` = °F (the UI maps `true` to °C; the command `0300` also means °C) | `CircleTemperatureWidget` unit label 0x9f6a90; `temperatureUnitSwitching` 0xc4cb10 |
 | 7 | `01` = true | `field_1f` | fast heat active | `updatefastHeat` 0xc4f19c |
@@ -183,10 +208,10 @@ Wire values are plain decimal ints in `H()` hex, one byte. In this section `true
 
 | Function | Wire encoding and range | Evidence |
 |---|---|---|
-| Target temperature (`55AA02`) | **The app sends an integer °C, 27–55, step 1, with no level table.** Sequence: the dial angle gives `27 + angle/360*28` (`_updateTemperatureFromPosition` 0x9f7278); `snapTemperature` 0x9f3e40 is only `clamp(27.0, 55.0)` then `round()` (no list, no 2.5 step); `_setTemperature` 0x9f74c0 stores the result, debounces, and `temperatureSettingControl` 0x9f7704 emits `55AA02 H(int(temp)) 00 CC`. The dial itself always works in °C (the °F mode only changes labels, `trunc(c*9/5+32)`), so the unit flag never changes the wire value. **The 12 levels are therefore firmware behaviour**, not app behaviour: the mat quantizes whatever byte it receives (live: 31 → reported 30). Which rounding it uses (nearest or floor) and which integer it reports for the half-degree levels (32.5, 37.5, 42.5, 47.5) is not in the app. [INFERENCE] See the table below. | `CircleTemperatureWidget` 0x9f7278/0x9f74c0; `PetBedController.snapTemperature` 0x9f3e40; `temperatureSettingControl` 0x9f7704 |
+| Target temperature (`55AA02`) | **The app sends an integer °C, 27–55, step 1, with no level table.** Sequence: the dial angle gives `27 + angle/360*28` (`_updateTemperatureFromPosition` 0x9f7278); `snapTemperature` 0x9f3e40 is only `clamp(27.0, 55.0)` then `round()` (no list, no 2.5 step); `_setTemperature` 0x9f74c0 stores the result, debounces, and `temperatureSettingControl` 0x9f7704 emits `55AA02 H(int(temp)) 00 CC`. The dial itself always works in °C (the °F mode only changes labels, `trunc(c*9/5+32)`), so the unit flag never changes the wire value. The 12 levels are those of the controller's own buttons; the mat takes any integer (live). | `CircleTemperatureWidget` 0x9f7278/0x9f74c0; `PetBedController.snapTemperature` 0x9f3e40; `temperatureSettingControl` 0x9f7704 |
 | Status byte 4 / 5 | Byte 4 = target, byte 5 = measured. Both are parsed as hex → int → double with no scaling, so they are integer °C on the wire (live: byte 4 = 30 for the 30 °C level). The UI converts to °F only for display. | `parseBaseData` 0xf34790 / 0xf347fc; build 0x9f6830/0x9f6c00 |
 | Unit flag | Command `55AA0300…` = °C, `55AA0301…` = °F. Status byte 6: `00` = °C, `01` = °F. Display only. The controller flips its local flag first, then sends the new value. | `updateTempType` 0xc52988 → `temperatureUnitSwitching` 0xc4cb10; `parseBaseData` 0xf346cc |
-| Power | The app has **no other power command**. The only On/Off control is the status-bar "On/Off" button → `updateIsOn` 0xc4f5f0: it flips the local `isOn` (`eor #0x10`) and sends `startPauseControl(newValue)`: new value true → `55AA010100CC`, false → `55AA010000CC`. Byte polarity was checked three independent ways (this frame pair, the unit pair against status byte 6, and the reservation duration picker that needs `minHour=1`); the bool test `tbnz w,#4` is taken when the bool is false. Status byte 3 → `field_17` (`== "01"`) drives the power icon. No other `55AA01…` frame exists for the PetPad, and no frame is sent before it. So the app does exactly what was sent live, and the mat did not obey. Hypotheses, all [INFERENCE]: firmware ignores it while a timer or fast-heat/sleep program runs; firmware needs a temperature command first; this firmware revision does not honour it from the broker. Test: send `55AA010000CC` in a state without a timer or program and watch byte 3. | `updateIsOn` 0xc4f5f0; `ControlButtons` closure 0xc4f5a0 and build 0xc4f4a4–0xc4f57c; `startPauseControl` 0xc4a734; `parseBaseData` 0xf3474c |
+| Power | The app has **no other power command**. The only On/Off control is the status-bar "On/Off" button → `updateIsOn` 0xc4f5f0: it flips the local `isOn` (`eor #0x10`) and sends `startPauseControl(newValue)`: new value true → `55AA010100CC`, false → `55AA010000CC`. Byte polarity was checked three independent ways (this frame pair, the unit pair against status byte 6, and the reservation duration picker that needs `minHour=1`); the bool test `tbnz w,#4` is taken when the bool is false. Status byte 3 → `field_17` (`== "01"`) drives the power icon. No other `55AA01…` frame exists for the PetPad, and no frame is sent before it. Works on the real mat (live). | `updateIsOn` 0xc4f5f0; `ControlButtons` closure 0xc4f5a0 and build 0xc4f4a4–0xc4f57c; `startPauseControl` 0xc4a734; `parseBaseData` 0xf3474c |
 | Timer (`55AA05 H(h) 00`) | **Command: whole hours 1–23.** The picker is opened with `minHour=1`, `maxMinute=0`; the callback forces `max(h,1)`; the UI never sends 0 or minutes. **Status bytes 9/10 are the remaining countdown** (live: 13:02, 12:58, … falling each minute), hours then minutes; the app shows `HH:MM`. The app also writes the set hours into `field_3f` optimistically before the first status frame. [INFERENCE] whether 0 cancels a running timer. | `TimerSwitch_One` closures 0xc4fc00/0xc4fd38/0xc4ff48; `TimeSelectDialog.route` 0x9f5ebc; `setTimer` 0xc4fe94 |
 | Fast heat (`55AA04 01|00`) and sleep (`55AA06 01|00`) | Independent toggles. The UI has no mutual exclusion, does not turn heating on, and changes neither target temp nor timer locally. What the firmware does (55 °C for 1 h then 50 °C; staged sleep decline) is not in the app. [INFERENCE] firmware enforces the exclusion. | `updatefastHeat` 0xc4f19c; `updateSleepStart` 0xc4f3b8; ControlButtons closures 0xc4f14c/0xc4f368 |
 | Sleep stages (`55AA11 t1 t2 t3 t4`) | **Four temperatures, °C, slider 27–54** (shown as 80.6–129.2 °F in °F mode, converted back via `fahrenheitToCelsius`). The page labels are Stage 1–4. There is **no duration in the frame**: durations are fixed in firmware. [INFERENCE] they match the product claim of an 8 h stepped decline. Status bytes 13–16 are the same four values in order. Defaults were not recovered. | `SleepTempSettingPage.build` 0xc52a28 (stage 1–4 ← controller `27,2b,2f,33`); slider bounds 0xc534fc/0xc53540; `PetBedController.updateTemp` 0xc4ea4c; `saveSleepTemp` 0xc53764 |
@@ -195,26 +220,8 @@ Wire values are plain decimal ints in `H()` hex, one byte. In this section `true
 | Errors / faults | None. The status frame has no error, overheat or sensor-fault field, byte 23 is unread, and no fault strings exist in the PetPad UI or parser. [INFERENCE] the firmware handles faults silently or via the temperature bytes. | `parseBaseData`; PetPad UI sources |
 | Polling and echo | The app sends `55AA070000CC` on connect and when the controller opens, never on a timer. Commands update the local state optimistically (for example `setTime` writes `field_3f` immediately), so the app does not need a status reply after each command. Whether the mat publishes status after each command or only on query is not observable. | `on_mqtt_device_connected_success.dart`; controller `setTime` 0xc4fdf8; open question 4 |
 
-Level table (firmware levels from the live controller). Only the 30 °C row is confirmed on the wire; the rest is what the app would send and what the mat probably reports.
-
-| Level | °C | °F (mat display, rounded) | Byte the app sends (`55AA02`) | Status byte 4 |
-|---|---|---|---|---|
-| 1 | 27.5 | 82 | `1B` (27) or `1C` (28) [INFERENCE] | `1B` or `1C` [INFERENCE] |
-| 2 | 30 | 86 | `1E` (30) | `1E` (30), confirmed live |
-| 3 | 32.5 | 91 | `20` (32) or `21` (33) | unknown, `20` or `21` |
-| 4 | 35 | 95 | `23` (35) | `23` [INFERENCE] |
-| 5 | 37.5 | 100 | `25` (37) or `26` (38) | unknown |
-| 6 | 40 | 104 | `28` (40) | `28` [INFERENCE] |
-| 7 | 42.5 | 109 | `2A` (42) or `2B` (43) | unknown |
-| 8 | 45 | 113 | `2D` (45) | `2D` [INFERENCE] |
-| 9 | 47.5 | 118 | `2F` (47) or `30` (48) | unknown |
-| 10 | 50 | 122 | `32` (50) | `32` [INFERENCE] |
-| 11 | 52.5 | 127 | `34` (52) or `35` (53) | unknown |
-| 12 | 55 | 131 | `37` (55) | `37` [INFERENCE] |
-
-The app's own °F label for a reported byte is `trunc(c*9/5+32)`: for 32 it shows 89 where the mat shows 91. A Home Assistant integration should map levels itself. Sleep stage temperatures (`55AA11`) are plain integer °C, slider 27–54, probably quantized by the firmware too. [INFERENCE]
-
-Confirm on hardware: the byte the mat reports for each half-degree level, its rounding rule for requests between levels, the timer "0 = off" case, and whether `55AA01` works in any state.
+The controller's own +/- buttons step through 82, 86, 91, 95, 100, 104, 109, 113, 118, 122, 127 and 131 °F (27.5 to 55 °C in
+steps of 2.5 °C). Its display rounds °C to °F; the app truncates.
 
 ## 3. HTTP API (names and parameters only)
 
@@ -230,7 +237,7 @@ Confirm on hardware: the byte the mat reports for each half-degree level, its ro
 | `/user/login`, `/user/register`, `/user/sendCode`, `/user/forgotPwd`, `/user/getUserInfo` | account endpoints; bodies not mapped | `api/api.dart` 0xa1f458, 0xbe654c, 0xbe5700, 0xbeb11c, 0x80a5f4 |
 | `/synUserDevices/save` | `deviceName`, `serialNumber`, `code` (product code), `comProtocol` (`"1"`), `deviceType`, `deviceCategory` | `blePlus/DeviceManager.dart` 0x6b5578–0x6b562c → `Api::saveDevice` 0x6b5724 |
 | `/synUserDevices/update` | `serialNumber`, `mqttTopic` | `wifi_networking_controller.dart` 0xcd88d4 → `Api::updateDevice` 0xcd8b6c |
-| `/synUserDevices/getList` | list of the user's devices; fields read by the app: `deviceName`, `serialNumber`, `code`, `mqttTopic`, `isOnline`, `isConnected`, `deviceCategory`, `url` | `Api::getAllDevicesList` 0x878dec; `createWifiDeviceFromMap` 0xa0799c; `firmware_upgrade_controller.dart` closure 0x878e2c |
+| `/synUserDevices/getList` | list of the user's devices; `deviceName`, `serialNumber`, `code`, `mqttTopic`, `isOnline`, `isConnected`, `deviceCategory`, `url` (product picture, not firmware) | `Api::getAllDevicesList` 0x878dec; `createWifiDeviceFromMap` 0xa0799c; `firmware_upgrade_controller.dart` closure 0x878e2c → `_FirmwareDeviceCard::build` 0xd7df44 (`NetworkImageSSL`) |
 | `/synUserDevices/del` | by device id | `Api::deleteDevicesById` 0xbcd898 |
 | `/synUserDevices/updateSynDeviceName` | rename | `Api::editDeviceName` 0xbcdfb0 |
 | `/synUserDevices/getUserDevicesListByTypeId` | by product type | `DeviceApi.getUserDevicesByTypeId` 0x8141b8 |
@@ -239,6 +246,9 @@ Confirm on hardware: the byte the mat reports for each half-degree level, its ro
 | `/synAppVersion/getAppVersion` | app update check (not device firmware) | `libapp.strings` |
 | `/synAppEvents/batchAdd` | analytics | `Api::recordEvent` 0x5dfa44 |
 | `/synProductUsageTutorial/getList`, `/synTypes/getListByTypeId` | product and tutorial content | `libapp.strings` |
+| `/files/list`, `/files/image/upload` | CoopDoor audio list and image upload respectively, not firmware | `DeviceApi.getCoopDoorAudioList` 0x80f0e4; `libapp.strings` |
+
+The app tests for `code == 400` in the **response body** on success (`initDeviceList` 0x878bd0). This is not HTTP status 400.
 
 ## 4. Firmware update path
 
@@ -246,55 +256,20 @@ Confirm on hardware: the byte the mat reports for each half-degree level, its ro
 |---|---|---|
 | Wi-Fi (OTA over MQTT/HTTP) for the PetPad | **None in the app.** No firmware endpoint, no OTA topic and no OTA frame exists in `wifiDevice/PetPadInfo.dart`, `MqttDeviceManager` or `api/*`. The only firmware-ish endpoint, `/synAppVersion/getAppVersion`, is the app version. | grep of all `firmware`/`ota`/`upgrade` strings in `asm/Syncker` |
 | BLE OTA | App route `/user/firmwareUpgrade` (page `pages/user/firmwareUpgrade/`). It uses the **JieLi** SDK (`jl_ota_flutter`, native `libjl_ota_auth.so`). The firmware file is **picked from local storage** (`FilePicker.pickFiles` at 0xd819a4); there is no download. Stages: authenticating → checking file → transferring → rebooting. | `firmware_upgrade_controller.dart` `onInit` 0x878a78, `startOta` 0xd81068, `JlOtaFlutter::start` call 0xd81254; `_otaStatusText` 0x87a6c4; `libapp.so` split APK lib list |
-| Does it apply to the PetPad? | **No.** The controller holds a hardcoded name allow-list that contains `SK-Socks-03` and `SK-LunchBox` only. The error text for other devices is "当前设备不支持BLE OTA升级" (device does not support BLE OTA). | ctor 0xbd1524 (0xbd17e4, 0xbd17f0); `_errorMessage` 0x87a804 |
-| Chip family, Wi-Fi side | The Wi-Fi/MQTT module answers **ESP-AT-style** commands (`AT+CWJAP`, `AT+CIPSTAMAC?`, `AT+MQTTUSERCFG/CONN/SUB`, `WIFI GOT IP`, `+MQTTCONNECTED`). That points to an **Espressif ESP8266/ESP32-family** module (or a clone) running a customised AT firmware. | `libapp.strings` 12437, 15771, 17025, 24061, 31971, 35352, 37218 |
-| Chip family, BLE side | Unknown. The service `0xffc0` / characteristic `0xffc3` pair is **not** the stock ESP-AT BLE layout. JieLi appears in the app only for the socks and lunch-box OTA, so there is no evidence that the PetPad BLE chip is JieLi. | `PetPadInfo` `BleUuids` `Obj!BleUuids@db70f1` |
-| Likely architecture | An MCU runs the heating logic and speaks the `55AA…CC` / `AA55…` protocol. An ESP-AT module bridges to Wi-Fi/MQTT and passes the MQTT payload through as raw bytes. BLE sits in front of the module's AT port. [INFERENCE] | – |
+| Does it apply to the PetPad? | **No in normal mode.** `SK-Socks-03` and `SK-LunchBox` filter the displayed cloud names, not firmware compatibility. The Android plugin requires `2C20` (`2C21/2C22`) or `AE00` (`AE01/AE02`). Neither service exists on the connected mat. | Filter 0x879010; `canStartOta` 0xd80b58; jadx `z4/C2032q.r0`; [GATT table](ble-protocol.md#21-table-of-uuids) |
+| Is the updater reachable? | The route is registered but no in-app navigation to it was found in 1.4.1. The unsupported-platform message refers to the phone lacking a BLE adapter, not an incompatible mat. | `user_routes.dart` 0xbd13ec; `_errorMessage` 0x87a804; jadx `z4/C2032q.K0` |
+| Radio | The BLE AT interface identifies the Wi-Fi module as ESP32-C2, firmware `1.0.2`. | `AT+GMR` over `FFC3`; [hardware](hardware.md) |
+| Likely architecture | A separate heater MCU communicates with the radio by UART [INFERENCE]. The wire bytes and pin assignments are unknown. Do not assume MQTT payloads can be replayed directly on UART. | [Hardware evidence](hardware.md) |
 
-## 5. Verdict: can the mat be moved to a local broker?
+## 5. Local broker: proven
 
-**Yes, on the evidence of the app code, and without any vendor cloud for control.** It has to be proven on a real unit.
-
-What the evidence supports
-- The mat receives its broker host, port, credentials and topics as plain AT text over BLE (`ffc0`/`ffc3`). Nothing in the app limits these
-  to the vendor values; the vendor values are string constants in the app.
-- The app/mat use plain MQTT 3.1.x on TCP 1883. **No TLS and no certificate pinning** on this path, so a local Mosquitto
-  broker works as is.
-- Payloads are raw binary with the fixed frames in §2.4/§2.5. They can be published and parsed with a few lines of code. No JSON or encryption layer.
-- The module stores its config and re-subscribes by itself (`+MQTTAUTOSUB`) [INFERENCE], so provisioning is likely a one-time action.
-
-What we would need
-1. A BLE client that reproduces §1.2 with our own values: Wi-Fi SSID/password (2.4 GHz), our client id, our broker user/password, our broker IP and port,
-   plus the two topics. The user name and password can be anything our broker accepts.
-2. A local MQTT broker (Mosquitto) reachable from the mat's Wi-Fi VLAN on port 1883 (plain). Any firewall must allow it.
-3. A small bridge (Home Assistant integration or addon) that
-   - subscribes to `device/<name><mac>/status`, decodes the 24-byte frame (§2.5) and exposes the entities,
-   - publishes the frames of §2.4 to `device/<name><mac>/command`,
-   - sends `55AA070000CC` after connect (and on a timer) to poll, because the device only sends data when asked or when its state changes. [INFERENCE]
-4. The exact topic string. Either rebuild it as in §1.2 or choose our own topics (the app is not in the loop once the mat is provisioned for us).
-5. Optionally, a logic-analyser or one captured provisioning session on the real unit to confirm the literal AT replies.
-
-Risks
-| Risk | Why it matters | Mitigation |
-|---|---|---|
-| The firmware may ignore AT commands once it is already provisioned, or need a reset or a "pairing" state first | The app only runs the flow on a fresh device. The AT layer may be gated by a mode. | Try the sequence on the mat, then try the reset button. |
-| The module may reject a non-vendor broker, or may hardcode a fallback to the vendor host | Customised AT firmware (`+MQTTAUTOSUB`, `MQTTPUBSET`). Not verifiable statically. | Test once on a LAN-only VLAN with the vendor host blocked. |
-| Settings might not persist across power cycle | Unknown whether the AT layer writes flash | Power-cycle test after provisioning. |
-| Topic must match what the mat firmware expects | The mat publishes to the topic we set with `MQTTPUBSET`, so topics are ours; the MCU payload is independent of the topic. [INFERENCE] | Verify with a capture. |
-| The shared vendor account means the old firmware may also expect the cloud's account | Irrelevant for a local broker, but it also means the vendor broker sees all devices | Use our own credentials. |
-| Online / offline in HA | The mat sets no will and publishes no availability message (as far as the app shows). | Use "last status frame older than N s" or a poll with `55AA070000CC`. |
-| A future vendor OTA could overwrite the settings | There is no Wi-Fi OTA path in the app, so only a hardware reflash or a vendor BLE tool could | None needed today. |
-| BLE control of the heating logic | The app does not control the PetPad over BLE, so a BLE-only path (no Wi-Fi) has not been found in the app. The BLE side may still hold a data path the app does not use. | See the BLE protocol analysis. |
+The mat takes its broker host, port, login and topics as plain AT text over Bluetooth, keeps them through power cuts, and
+works with a plain-TCP broker on the local network and our own login. CatMat does this ([architecture.md](architecture.md)).
+The vendor cloud and the internet are not needed. The app has no Wi-Fi update path that could overwrite the settings.
 
 ## 6. Open questions
 
-1. Literal `<mac>` format in the topic (with or without colons) and the exact reply text of `AT+CIPSTAMAC?` on this module.
-2. Publish QoS and retain used by the app: the values are folded into the library (`PublishingManager.publish` 0x80f898).
-3. Meaning of the `1000` argument in `AT+MQTTSUB` and of the last two arguments in `AT+MQTTPUBSET`.
-4. Whether the mat publishes status unprompted, only on query (`55AA070000CC`), or after every change (the app does not depend on it).
-5. Whether the AT layer is reachable over BLE after provisioning, or only in a pairing window.
-6. Whether the module keeps the broker settings in flash, and whether a vendor-host fallback exists.
-7. Whether status bytes 9/10 are a set value or a remaining countdown; sleep stage durations and defaults; what the firmware does for fast heat and sleep (confirm with a live capture).
-8. How the cloud derives `isOnline` and whether the mat's connect event matters.
-9. The BLE chip. The Wi-Fi module's exact part (ESP8266, ESP32-C2/C3 or a clone) and its AT firmware version.
-10. Whether the vendor broker enforces any per-device ACL (not observable statically).
+1. Why the module does not pass messages on after it subscribed by itself, and the meaning of the `1000` in `AT+MQTTSUB`.
+2. Length of the Sleep steps after the first (1 h measured) and the factory values of the stages.
+3. Whether the timer takes `0` (the app never sends it).
+4. How the vendor cloud derives `isOnline`, and whether its broker separates devices.

@@ -1,0 +1,112 @@
+// The settings sheet: Schedule, Sleep temperatures and the bed itself. The three tabs stay under the finger (all
+// panels share one cell, so the sheet keeps its height).
+import { css, html, nothing } from "lit";
+import { live } from "lit/directives/live.js";
+import { fromC, tempText } from "../core/hass.ts";
+import { HOURS_MAX, HOURS_MIN, MIN_C, STAGE_MAX_C, type Mat } from "../core/mat.ts";
+import { connectionText, powerCutText, scheduleSentence } from "../core/words.ts";
+import type { Controller } from "./controller.ts";
+
+export type Tab = "schedule" | "sleep" | "bed";
+
+const TABS = [{ value: "schedule", label: "Schedule" }, { value: "sleep", label: "Sleep" }, { value: "bed", label: "Bed" }];
+const STEPS = ["First hour", "Step 2", "Step 3", "Step 4"];
+const MINUS = "M19,13H5V11H19V13Z", PLUS = "M19,13H13V19H11V13H5V11H11V5H13V11H19V13Z";
+const value = (event: Event): string => (event as CustomEvent<{ value: string }>).detail.value;
+
+function schedulePanel(ctl: Controller, mat: Mat) {
+  const { ops, hass } = ctl;
+  const schedule = {
+    on: ctl.shown("schedule", mat.schedule.on),
+    start: ctl.shown("start", mat.schedule.start),
+    hours: ctl.shown("duration", mat.schedule.hours),
+    repeat: ctl.shown("repeat", mat.schedule.repeat),
+  };
+  const locked = !mat.usable;
+  return html`
+    <catmat-lu-setting heading="Use the schedule" ?busy=${ops.pending("schedule")} error=${ops.error("schedule")}>
+      <catmat-lu-switch label="Use the schedule" .checked=${live(schedule.on)} ?busy=${ops.pending("schedule")} ?disabled=${locked}
+        @lu-change=${(event: CustomEvent<{ value: boolean }>) => ctl.schedule(event.detail.value)}></catmat-lu-switch>
+    </catmat-lu-setting>
+    <catmat-lu-setting heading="Starts at" ?busy=${ops.pending("start")} error=${ops.error("start")}>
+      <input type="time" aria-label="Start time" .value=${live(schedule.start ?? "")} ?disabled=${locked}
+        @change=${(event: Event) => { const time = (event.target as HTMLInputElement).value; if (time) ctl.start(time); }} />
+    </catmat-lu-setting>
+    <catmat-lu-stepper label="Runs for" unit="h" .value=${live(schedule.hours ?? 8)} min=${HOURS_MIN} max=${HOURS_MAX} ?disabled=${locked} error=${ops.error("duration")}
+      @lu-change=${(event: CustomEvent<{ value: number }>) => ctl.duration(event.detail.value)}></catmat-lu-stepper>
+    <catmat-lu-setting heading="Repeat" ?busy=${ops.pending("repeat")} error=${ops.error("repeat")}>
+      <catmat-lu-choice label="Repeat" .options=${[{ value: "daily", label: "Every day" }, { value: "once", label: "Once" }]} .value=${live(schedule.repeat ?? "")}
+        ?disabled=${locked} @lu-change=${(event: Event) => ctl.repeat(value(event))}></catmat-lu-choice>
+    </catmat-lu-setting>
+    <p class="sentence">${mat.reachable ? scheduleSentence(hass, schedule) : "The bed is out of reach, so its schedule cannot be read"}</p>`;
+}
+
+function sleepPanel(ctl: Controller, mat: Mat) {
+  const stages = mat.stages.map((stage, i) => ctl.shown(`stage${i}`, stage));
+  const height = (celsius: number | null): number => (celsius === null ? 40 : 25 + (75 * (celsius - MIN_C)) / (STAGE_MAX_C - MIN_C));
+  return html`
+    <p class="intro">Sleep starts warm, steps down and turns off after 8 hours.</p>
+    <div class="stairs" aria-hidden="true">
+      ${stages.map((celsius, i) => html`<div><span>${celsius === null ? "–" : tempText(celsius, mat.unit)}</span><i style=${`height:${height(celsius)}%`}></i><small>${i + 1}</small></div>`)}
+    </div>
+    ${stages.map((celsius, i) => {
+      const step = (by: number) => celsius !== null && ctl.stage(i, celsius + by);
+      const locked = !mat.usable || celsius === null;
+      return html`<catmat-lu-setting heading=${STEPS[i]!} ?busy=${ctl.ops.pending(`stage${i}`)} error=${ctl.ops.error(`stage${i}`)}>
+        <span class="temp-row">
+          <catmat-lu-button icon-only icon=${MINUS} label=${`Lower ${STEPS[i]}`} ?disabled=${locked || celsius! <= MIN_C} @click=${() => step(-1)}></catmat-lu-button>
+          <output>${celsius === null ? "–" : `${fromC(celsius, mat.unit)}${mat.unit}`}</output>
+          <catmat-lu-button icon-only icon=${PLUS} label=${`Raise ${STEPS[i]}`} ?disabled=${locked || celsius! >= STAGE_MAX_C} @click=${() => step(1)}></catmat-lu-button>
+        </span>
+      </catmat-lu-setting>`;
+    })}`;
+}
+
+function bedPanel(ctl: Controller, mat: Mat) {
+  const unit = ctl.shown("unit", mat.displayUnit);
+  return html`
+    ${ctl.roles.unit ? html`<catmat-lu-setting heading="Its own display" ?busy=${ctl.ops.pending("unit")} error=${ctl.ops.error("unit")}>
+      <catmat-lu-choice class="units" label="Unit on the bed's display" .options=${[{ value: "°F", label: "°F" }, { value: "°C", label: "°C" }]} .value=${live(unit ?? "")}
+        ?disabled=${!mat.usable} @lu-change=${(event: Event) => ctl.displayUnit(value(event) as "°C" | "°F")}></catmat-lu-choice>
+    </catmat-lu-setting>` : nothing}
+    <catmat-lu-setting heading="Connection" detail=${connectionText(mat.link)}></catmat-lu-setting>
+    ${ctl.roles.powerCut ? html`<catmat-lu-setting heading="Last power cut" detail=${powerCutText(ctl.hass, mat.powerCut, Date.now())}></catmat-lu-setting>` : nothing}
+    ${ctl.roles.refresh ? html`
+      <catmat-lu-button class="check" fill icon="mdi:refresh" ?loading=${ctl.ops.pending("refresh")} @click=${() => ctl.refresh()}>Check now</catmat-lu-button>
+      ${ctl.ops.error("refresh") ? html`<p class="error" role="alert">${ctl.ops.error("refresh")}</p>` : nothing}` : nothing}`;
+}
+
+export function settingsSheet(ctl: Controller, mat: Mat, open: boolean, tab: Tab, pick: (tab: Tab) => void, close: () => void) {
+  const panel = (name: Tab, body: () => unknown) =>
+    html`<div class="panel" role="tabpanel" data-tab=${name} ?inert=${tab !== name} ?data-off=${tab !== name}>${open ? body() : nothing}</div>`;
+  return html`<catmat-lu-sheet engine="native" .history=${false} .open=${open} heading="Bed settings"
+    @lu-close=${(event: Event) => { event.stopPropagation(); close(); }}>
+    <div class="settings">
+      <catmat-lu-choice as="tab" label="Settings" .options=${TABS} .value=${tab} @lu-change=${(event: Event) => { event.stopPropagation(); pick(value(event) as Tab); }}></catmat-lu-choice>
+      <div class="panels">
+        ${panel("schedule", () => schedulePanel(ctl, mat))}
+        ${panel("sleep", () => sleepPanel(ctl, mat))}
+        ${panel("bed", () => bedPanel(ctl, mat))}
+      </div>
+    </div>
+  </catmat-lu-sheet>`;
+}
+
+export const settingsStyles = css`
+  .units { min-width: 112px; }
+  .settings { display: grid; gap: var(--lu-space-4); color: var(--lu-ink); font-family: var(--lu-font); }
+  .panels { display: grid; }
+  .panel { grid-area: 1 / 1; display: flex; flex-direction: column; gap: var(--lu-space-3); min-width: 0; }
+  .panel[data-off] { visibility: hidden; }
+  input[type="time"] { min-height: var(--lu-target); box-sizing: border-box; padding: 0 var(--lu-space-3); border: 1px solid var(--lu-edge); border-radius: var(--lu-radius-control); background: var(--lu-tile); color: var(--lu-ink); font: inherit; font-size: var(--lu-type-body); color-scheme: light dark; }
+  .sentence, .intro { margin: 0; font-size: var(--lu-type-label); line-height: 1.45; color: var(--lu-ink-2); }
+  .sentence { color: var(--lu-ink); }
+  .stairs { display: grid; grid-template-columns: repeat(4, 1fr); align-items: end; gap: var(--lu-space-2); height: 128px; font-variant-numeric: tabular-nums; font-size: var(--lu-type-label); }
+  .stairs div { display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 2px; height: 100%; min-width: 0; }
+  .stairs i { width: 100%; max-height: calc(100% - 3.2em); border-radius: var(--lu-radius-control) var(--lu-radius-control) 0 0; background: color-mix(in srgb, var(--catmat-heat) 45%, transparent); border-top: 3px solid var(--catmat-heat); box-sizing: border-box; }
+  .stairs small { font-size: var(--lu-type-caption); color: var(--lu-ink-2); }
+  .temp-row { display: inline-flex; align-items: center; justify-content: flex-end; gap: var(--lu-space-2); }
+  output { min-width: 3.6em; text-align: center; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .check { align-self: stretch; }
+  .error { margin: 0; font-size: var(--lu-type-label); }
+`;

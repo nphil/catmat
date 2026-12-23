@@ -1,19 +1,20 @@
 {
   "name": "catmat-card",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "Lovelace card for the CatMat heated cat bed (Lit, built on lucent-ha)",
   "scripts": {
-    "build": "node build.mjs",
+    "build": "lucent-card build src/main.ts ../custom_components/catmat/www/catmat-card.js",
     "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/*.test.mjs\"",
-    "dev": "node dev/build.mjs && node dev/serve.mjs 4190",
-    "shots": "node dev/build.mjs && node dev/shots.mjs"
+    "test": "node --test \"test/*.test.ts\"",
+    "dev": "lucent-card dev dev/harness.ts --port 4191",
+    "shots": "lucent-card shots dev/harness.ts --out shots",
+    "test:browser": "node dev/pointer.mjs"
   },
   "dependencies": {
     "lit": "^3.3.0",
-    "lucent-ha": "github:nphil/lucent-ha#v0.1.1"
+    "lucent-ha": "github:nphil/lucent-ha#v0.2.0"
   },
   "devDependencies": {
     "@mdi/js": "^7.4.47",

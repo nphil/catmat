@@ -113,11 +113,12 @@ class FakeBle:
             topic = re.match(r'AT\+MQTTSUB=0,"([^"]*)",1,1000$', line).group(1)
             if self.subscribe == "ok" and self.mat is not None:
                 await self.mat.subscribe(topic)
+                self.mat.listening = True
                 self.mat._task = asyncio.create_task(self.mat._serve())
                 self._say(f'+MQTTAUTOSUB:OK,"{topic}",1{CRLF}{CRLF}OK{CRLF}')
             elif self.subscribe == "error":
                 self._say(f"ERROR{CRLF}")
-        elif line.startswith("AT+MQTTPUBSET="):
+        elif line.startswith(("AT+MQTTPUBSET=", "AT+CWRECONNCFG=")):
             self._say(f"OK{CRLF}")
         else:
             self._say(f"ERROR{CRLF}")

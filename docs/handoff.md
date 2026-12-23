@@ -1,20 +1,32 @@
-# Handoff: live state and next step
+# Handoff: where things stand
 
-Updated 2026-12-16 22:38 EST.
+Updated 2026-12-23. Details of the owner's installation (addresses, dashboard, router policy) are not in this public
+repository but in HomeLabber: `homelabber://docs/homeassistant-heated-cat-bed`.
 
-## Live in the owner's house
-- Mat: entry "Dining Room Heated Cat Mat" (`climate.dining_room_heated_cat_mat`), Wi-Fi `HomeNet`, IP
-  192.168.1.20, Wi-Fi MAC `00:00:5e:00:53:14`, reporting to CatMat on HA `192.168.1.10:18884`.
-- Release **[v0.4.0](https://github.com/nphil/catmat/releases/tag/v0.4.0)** (`42b089f`, installed through Marketplace, loaded after the Core restart):
-  - **Integration:** `TCP_NODELAY` on broker sockets; fast early-return BLE arming (`~1–2 s` instead of `10 s`); `1.5 s` settle delay + progressive retry schedule `(5, 10, 20, 30, 60)` s with immediate Retry wake-up; tracked arming task cancelled cleanly on disconnect/stop; `0.5 s` post-command query & `0.15 s` command gap; `0.8 s` stale-status grace eliminating in-flight UI flicker; silent un-arm self-heal after 2 unconfirmed status frames (never re-sends heat/user commands); honest `hvac_action` (`heating` / `idle` / `off`); `< 1 h` timer clamped to `1`.
-  - **[Card](../card/DESIGN.md) (47.7 KiB gzip):** the animated bed sits inside the dial. Power is in the header, the dial previews until release, and the schedule row opens settings. Companion receives light haptic events. No dashboard migration or firmware change. The live dashboard loaded `/catmat_static/catmat-card.js?v=0.4.0` at 390 and 1280 px; its SHA-256 matched the release bundle. The rollback version is v0.3.0.
-- Router: UniFi policy "Block Cat Heated Bed Internet" (`<policy id>`) blocks the mat's MAC
-  `00:00:5e:00:53:14` (plus :15/:16) from the internet, logging on.
-- Hardware / firmware finding (2026-12-16): read-only AT/BLE/TCP probes confirmed the vendor ESP32-C2 build `1.0.2`
-  compiles out OTA (`AT+CIUPDATE`, `AT+CIPFWVER`, `AT+USEROTA`), flash/FS/register commands, HTTP/TCP sockets, and has
-  zero open TCP ports. No wireless dump/ESPHome path exists without opening the inline controller (2 screws, 4 wires).
-- Dashboard: Cat Care (`/cat-feeder`) has the "Heated bed" tab (`heated-bed`): `custom:catmat-card` plus 24 h history graphs.
-- Coordinate a Core restart with **currently active** Cody sessions only. Check `list_sessions` before `send_to_chat`; do not wake idle chats. Allow at least three minutes for conflicts and shared changes. Recheck master bed occupancy immediately before restarting; proceed only if empty.
+## Current version
+
+**0.5.0**, installed through the Marketplace. Integration rebuilt around measured behaviour of the real mat, card redesigned.
+[architecture.md](architecture.md) and [card/DESIGN.md](../card/DESIGN.md) describe both as they are now.
+Rollback version: v0.4.0 (reads the same entry; the new file `.storage/catmat.<entry id>` is ignored by it).
+
+## Why it was rebuilt: a week of v0.2 to v0.4 on the real mat (2026-12-15 to 23)
+
+| Found in the history | Cause | Now |
+|---|---|---|
+| 74 disconnects, noticed after 80 s on average and up to 180 s | only a closed socket counted, and a lost Wi-Fi link does not close it | silence for 20 s counts |
+| 101 times every entity `unknown`, dozens of gaps | state was dropped with every connection | last values stay for 2 minutes |
+| Controls called ready although they were not | a Bluetooth reply was trusted (`ALREADY SUBSCRIBE`) | proven by answered status requests |
+| 15,104 flips between heating and idle | every step of the thermostat's one-degree saw-tooth was passed on | steadied (`steady.py`) |
+| The nightly run was lost after each power cut | the mat forgets schedule, clock and unit | put back from `memory.py` |
+| Temperature 122 or 131 °F after Fast heat | the mat does not return to the old target | target put back, only downwards |
+| Timer 255:59, `unknown` in the last minute, 7 h shown as 6 | raw values passed on | cleaned up |
 
 ## Next step
-No CatMat restart or dashboard edit is pending. The real mat reconnected and controls became ready automatically after the v0.4.0 restart. Keep local control on stock firmware.
+
+Nothing is pending. Worth a look after the next real power cut: `sensor.…_last_power_cut` should say `settings_restored: true`.
+
+The controller stays closed and on stock firmware. [Closed-case evidence](hardware.md#firmware-dumps--esphome-feasibility):
+no verified installer, backup or recovery method. The manufacturer is not an option. What would reopen this is an
+independently shared, credential-free image or update package matching **PL45-45 / SK-PetPad-01**, radio `1.0.2(esp32c2)`,
+build 2026-09-11, or a Syncker release with real PetPad update support. A generic ESP32-C2 image or another `SK-` model is
+no match. Do not repeat the truncated command-list, idle-channel or SYSLOG tests without new evidence.

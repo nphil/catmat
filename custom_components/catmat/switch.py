@@ -23,6 +23,7 @@ PARALLEL_UPDATES = 0
 class CatMatSwitchDescription(SwitchEntityDescription):
     value_fn: Callable[[MatStatus], bool]
     set_fn: Callable[[CatMatDevice, bool], Awaitable[None]]
+    attributes_fn: Callable[[CatMatDevice], dict[str, Any]] | None = None
 
 
 SWITCHES = (
@@ -31,6 +32,7 @@ SWITCHES = (
         translation_key="fast_heat",
         value_fn=lambda s: s.fast_heat,
         set_fn=lambda d, on: d.async_set_fast_heat(on),
+        attributes_fn=lambda d: {"returns_to": d.after_fast_heat},  # °C
     ),
     CatMatSwitchDescription(
         key="sleep_mode",
@@ -64,6 +66,11 @@ class CatMatSwitch(CatMatEntity, SwitchEntity):
     @property
     def is_on(self) -> bool | None:
         return None if (status := self.status) is None else self.entity_description.value_fn(status)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        attributes = self.entity_description.attributes_fn
+        return attributes(self._device) if attributes else None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         await self.entity_description.set_fn(self._device, True)

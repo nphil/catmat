@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from time import monotonic
 from typing import Any
 
+from homeassistant.components import bluetooth
 from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.const import CONF_ADDRESS, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
@@ -36,13 +38,18 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: CatMatC
     device = entry.runtime_data
     broker = async_get_broker(hass)
     status = device.status
+    heard = bluetooth.async_last_service_info(hass, entry.data[CONF_ADDRESS], connectable=False)
     return {
         "entry": async_redact_data(
             {"data": dict(entry.data), "unique_id": entry.unique_id, "title": entry.title}, TO_REDACT
         ),
-        "connected": device.connected,
-        "frames_sent": device.frames_sent,
+        "connection": device.connection,
+        "controls_ready": device.controls.ready,
         "status": asdict(status) if status is not None else None,
+        "memory": asdict(device.memory.data),
+        "bluetooth": {"seconds_ago": round(monotonic() - heard.time), "rssi": heard.rssi} if heard else None,
+        "counts": dict(device.counts),
+        "events": list(device.events),
         "broker": {
             "listening": broker.running if broker else False,
             "port": broker.port if broker else None,

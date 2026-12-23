@@ -19,7 +19,7 @@ import logging
 import socket
 import struct
 
-from .const import CONNECT_TIMEOUT, KEEPALIVE_GRACE, MAX_PACKET_SIZE, MAX_WRITE_BUFFER
+from .const import CONNECT_TIMEOUT, KEEPALIVE_GRACE, MAX_PACKET_SIZE, MAX_WRITE_BUFFER, SUBACK_DELAY
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -260,7 +260,7 @@ class _Session:
             elif packet_type in (PUBREC, PUBCOMP):
                 pass  # only meaningful for server QoS 2 publishes, which we never send
             elif packet_type == SUBSCRIBE:
-                self._handle_subscribe(flags, body)
+                await self._handle_subscribe(flags, body)
             elif packet_type == UNSUBSCRIBE:
                 self._handle_unsubscribe(flags, body)
             elif packet_type == PINGREQ:
@@ -342,7 +342,7 @@ class _Session:
         elif qos == 2:
             self.write(build_packet(PUBREC << 4, struct.pack("!H", packet_id)))
 
-    def _handle_subscribe(self, flags: int, body: bytes) -> None:
+    async def _handle_subscribe(self, flags: int, body: bytes) -> None:
         if flags != 0x02:
             raise _ProtocolError("bad SUBSCRIBE flags")
         reader = _Reader(body)
@@ -350,21 +350,25 @@ class _Session:
         if not reader.remaining:
             raise _ProtocolError("empty SUBSCRIBE")
         granted = bytearray()
-        link = self.link
-        was_ready = link.ready if link else False
+        accepted: list[str] = []
         while reader.remaining:
             topic_filter = reader.string()
             requested = reader.u8()
             _LOGGER.debug("SUBSCRIBE filter=%s qos=%d", topic_filter, requested)
-            if requested > 2 or not _valid_filter(topic_filter) or link is None:
+            if requested > 2 or not _valid_filter(topic_filter):
                 granted.append(0x80)
                 continue
-            link.subscriptions.add(topic_filter)
+            accepted.append(topic_filter)
             granted.append(min(requested, 1))
-            if topic_matches(topic_filter, link.command_topic):
-                link.subscribes += 1
+        await asyncio.sleep(self.broker.suback_delay)
+        link = self.link
+        if link is None:  # another connection took over meanwhile
+            return
+        was_ready = link.ready
+        link.subscriptions.update(accepted)
+        link.subscribes += sum(topic_matches(topic_filter, link.command_topic) for topic_filter in accepted)
         self.write(build_packet(SUBACK << 4, struct.pack("!H", packet_id) + bytes(granted)))
-        if link is not None and link.session is self and link.ready and not was_ready:
+        if link.ready and not was_ready:
             _call(link.on_ready)
 
     def _handle_unsubscribe(self, flags: int, body: bytes) -> None:
@@ -384,6 +388,7 @@ class CatMatBroker:
 
     def __init__(self, host: str = "0.0.0.0", port: int = 18884) -> None:
         self.host = host
+        self.suback_delay = SUBACK_DELAY
         self._requested_port = port
         self._server: asyncio.Server | None = None
         self._links: dict[str, DeviceLink] = {}
@@ -453,6 +458,13 @@ class CatMatBroker:
         if session is not None:
             session.link = None
             session.close()
+
+    def drop(self, link: DeviceLink) -> None:
+        """Close the mat's connection. Unlike `unregister` it may come back, and the link hears about it."""
+        if (session := link.session) is not None:
+            self._detach(session)
+            session.close()
+            _call(link.on_disconnected)
 
     @property
     def links(self) -> list[DeviceLink]:

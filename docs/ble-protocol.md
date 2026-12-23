@@ -1,6 +1,6 @@
 # SK-PetPad Bluetooth LE protocol (Syncker app `com.syncker.sd` v1.4.1)
 
-Scope: the heated cat mat sold as DiroPet PL45-45, BLE name `SK-PetPad-01`. Everything below comes from static analysis of the app (Blutter disassembly of `libapp.so`, plus jadx for the Java side). **Nothing was sent to the real mat.** Anything not read directly from code is marked `[INFERENCE]`.
+Scope: DiroPet PL45-45, BLE name `SK-PetPad-01`. App behavior comes from Blutter disassembly of `libapp.so` and jadx for the Java side. Connected discovery and local operation describe the actual mat on radio firmware `1.0.2(esp32c2)`.
 
 The Wi-Fi / MQTT control protocol is a separate document written in parallel by the Wi-Fi path agent: `docs/wifi-cloud.md`. This file does not repeat it. Both documents independently read the topic as `device/<BLE name><mac>/command` and `/status`.
 
@@ -12,7 +12,7 @@ The Wi-Fi / MQTT control protocol is a separate document written in parallel by 
 4. PetPad does **not** use the `HS+AUTH=HS12` handshake. That check is hard-wired to the sock device class only.
 5. PetPad does **not** use the JieLi OTA (RCSP) updater. Only two other product names do.
 6. The BLE advertisement carries no live state the app reads. The odd "company id 0x2C16" is just the mat's own Bluetooth address bytes.
-7. A possible way to get **local** control: the app's own AT commands tell the module which MQTT broker to use. See section 9 (inference, not tested).
+7. **Local control works on stock firmware.** CatMat runs the MQTT broker in HA and renews the command subscription via BLE after reconnect (section 9).
 
 Evidence notation: `A:` = `apk/blutter_out/asm/Syncker/`. Format is `file :: function @address`. `pp.txt` and `objs.txt` are in `apk/blutter_out/`.
 
@@ -73,7 +73,19 @@ Consequences:
 | Service | `0000ffc0-0000-1000-8000-00805f9b34fb` | `pp.txt` line 20305, `[pp+0x1a180]` map `Map<dynamic,BleUuids>(20)`: `PetPadInfo`, `PetBedInfo` and `CoopDoor` all point at `Obj!BleUuids@db70f1` = service `"ffc0"`, char `"ffc3"`, char `"ffc3"` |
 | Characteristic (used for writes **and** notifications) | `0000ffc3-0000-1000-8000-00805f9b34fb` | same object, fields `off_c` and `off_10` are both `"ffc3"` |
 
-The `BleUuids` object has five slots: service, write char, notify char, optional separate write-service, and a fifth unused here. For PetPad slots 4 and 5 are null (`BleUuids.writeServiceUuid @0x6b1c00` falls back to the main service). Which property flags ffc3 really exposes has not been read from the device. The app requires notify or indicate (checked in `_subscribeToCharacteristics`) and writes with "write without response", so ffc3 must offer at least notify and write-without-response `[INFERENCE]`.
+The `BleUuids` object has five slots: service, write char, notify char, optional separate write-service, and a fifth unused here. For PetPad slots 4 and 5 are null (`BleUuids.writeServiceUuid @0x6b1c00` falls back to the main service).
+
+**Connected discovery, 2026-12-16:** Android 16, direct connection while on Wi-Fi, negotiated MTU 247. The complete service list in normal mode was GAP `1800` (`2A00`, `2A01`), GATT `1801` (`2A05`, `2B3A`, `2B29`) and `FFC0`:
+
+| Characteristic | Property bits | Observed capabilities |
+|---|---|---|
+| `FFC1` | `0x0E` | Read, write with or without response. No PetPad function established. |
+| `FFC2` | `0x12` | Read, notify. No PetPad function established. |
+| `FFC3` | `0x16` | Read, write without response, notify. Confirmed AT channel. |
+
+No Device Information (`180A`), JieLi (`2C20` or `AE00`) or Espressif BLE OTA (`8018`) service was exposed. This describes normal mode only. The properties of `FFC1`/`FFC2` do **not** identify them as a firmware or heater interface.
+
+In a direct Android session with high connection priority requested, `FFC1` exposed no descriptors and `FFC2`/`FFC3` only `2902` (notification configuration). There were no user descriptions. Both `FFC1` and `FFC2` read empty before and after `AT+CMD?`; `FFC3` read four bytes (`OK` with line ending) both times. Over 13.7 s with notifications enabled on both channels, `FFC2` sent nothing, and `FFC3` delivered no delayed continuation. This is not evidence about other operating modes. No application data was sent to `FFC1` or `FFC2`.
 
 ### 2.2 Sequence the app runs after scanning
 
@@ -201,10 +213,10 @@ On success `provisionWifi` returns `WifiProvisionResult(success: true, message: 
 
 | Question | Answer | Evidence |
 |---|---|---|
-| Does PetPad use the JieLi (RCSP) OTA path? | **No.** The only BLE firmware updater is the `jl_ota_flutter` plugin driven by `FirmwareUpgradeController`. Its allow-list holds just two names: `SK-Socks-03` and `SK-LunchBox`. Anything else gets "当前设备不支持BLE OTA升级" ("this device does not support BLE OTA"). | `A:pages/user/firmwareUpgrade/firmware_upgrade_controller.dart`: list built in the constructor `@0xbd1524` (`0xbd17e4`/`0xbd17f0`), error text in `canStartOta @0x87a804` |
+| Does PetPad use the JieLi (RCSP) OTA path? | **No compatible service in normal mode.** The page filters the cloud device name to `SK-Socks-03` and `SK-LunchBox`. The native updater needs `2C20` or `AE00` regardless of name. The “device does not support BLE OTA” text refers to the phone lacking a BLE adapter. | `A:pages/user/firmwareUpgrade/firmware_upgrade_controller.dart`: constructor `0xbd1524`, filter `0x879010`, `_errorMessage` `0x87a804`; jadx `z4/C2032q.K0`, `r0`; section 2.1 |
 | Is there a firmware version readable over BLE? | **No** such read exists in the PetPad BLE class. The app contains exactly six AT strings (section 3) and no `AT+GMR` or other version query. | `libapp.strings` lines 12437 (`AT+MQTTSUB`), 15771 (`AT+CIPSTAMAC?`), 17025 (`AT+CWJAP`), 22426 (`AT+MQTTPUBSET`), 31971 (`AT+MQTTUSERCFG`), 35352 (`AT+MQTTCONN`) |
 | Is Wi-Fi/MQTT OTA used for PetPad? | Not covered here; see the Wi-Fi/MQTT document. | n/a |
-| Is the module an RCSP/JieLi part? | The AT interface says no: JieLi chips speak RCSP, not `AT+CWJAP`. The module is Wi-Fi + BLE combo running AT firmware (ESP-style) `[INFERENCE]`. | Section 3 command set |
+| What identifies the module? | `AT+GMR` on `FFC3` returns `Bin version:1.0.2(esp32c2)`. | [Hardware evidence](hardware.md) |
 
 ---
 
@@ -253,29 +265,27 @@ Whether the PetPad module would answer or forward any `HS+` text is unknown (ope
 
 ---
 
-## 9. What this means for local control (inference, nothing tested)
+## 9. What this means for local control
 
-- The mat is a cloud-MQTT device. The BLE service exists so the phone can tell the module "join this Wi-Fi, use this MQTT broker, listen here, publish there".
+- The app provisions the cloud broker. CatMat instead points the same stock module at HA's local broker and uses BLE to re-arm forwarding after every MQTT reconnect.
 - **The BLE side has no authentication for PetPad.** Anyone in radio range could send `AT+CWJAP`/`AT+MQTTCONN` lines to a mat that is advertising and connectable. That is also why Home Assistant or an ESPHome proxy could do the same job as the app.
-- The `AT+MQTTUSERCFG`/`AT+MQTTCONN` lines take the broker address and credentials as parameters. Nothing in the app pins them except the constants. If the module accepts a different broker, sending step 3-6 with a **local** Mosquitto host would redirect the mat's MQTT traffic into the home network, and all control would be the MQTT payloads from the other document. `[INFERENCE]`, depends on firmware behaviour and on whether the settings persist across power cycles.
-- Reversibility: re-running the app's normal provisioning (with the original broker constants above) should restore the cloud route `[INFERENCE]`.
-- If a read-only BLE connection shows that `ffc3` also forwards non-AT bytes to the heater controller, a direct BLE route may exist. The app contains no evidence for that. It is open question 3.
+- The mat retains the local broker settings across power cycles. A restored subscription alone does not guarantee control; check `controls_ready`. See [what was measured](wifi-cloud.md#link).
+- Keep the mat's internet block. Do not send unknown bytes to test whether an interface leads to the heater.
 
 ---
 
-## 10. Open questions one read-only connection could settle
+## 10. Live findings and remaining questions
 
-A "read-only" connection here means: connect, discover services, read characteristic properties and descriptors, enable notifications, write nothing.
+Any new connection or provisioning needs separate approval. Avoid additional BLE sessions during use.
 
 | # | Question | How |
 |---|---|---|
 | 1 | Do the last two advertisement bytes `02 10` ever change (power, Wi-Fi state, mode)? | **No connection needed.** Log the raw advertisement from the existing proxy while the mat is heating, idle, offline from Wi-Fi. |
-| 2 | Which properties does `ffc3` expose (read / write / write-without-response / notify / indicate)? Are there other services (Device Information `180A`, battery, vendor services) besides `ffc0`? | Service and characteristic dump; Device Information (`2A26` firmware revision, `2A24` model, `2A28` software) can be read without writing. |
-| 3 | Does the module forward unknown bytes to the heater controller? What does it reply to `AT` / `AT+GMR` / `HS+INQ`? | Requires a write. A single harmless `AT\r\n` or `AT+GMR\r\n` would also reveal the module firmware and AT version, but it is still a write to the real mat, so it needs the owner's OK. |
-| 4 | Is `+CIPSTAMAC` the same as the BLE address `00:00:5E:00:53:16`, or offset from it (for ESP32 parts the BLE MAC is usually the Wi-Fi MAC + 2)? Also: is the real topic the glued form `device/SK-PetPad-01<mac>/command` (section 3) or a plain `device/<mac>/command`? Both decide the MQTT topic the mat uses. | Needs one `AT+CIPSTAMAC?` query (a write); better, no write at all: read the `mqttTopic` / `serialNumber` the app saved for this mat (cloud API reply, or a broker log), or watch the broker. |
-| 5 | What MTU does the module negotiate? | Connect and read the negotiated MTU. |
-| 6 | Is the mat connectable and advertising while it is on Wi-Fi and online, or only in setup mode? Can a second central connect while the phone app is connected? | Observe advertising flags / connectable state over time and try a second connection. |
-| 7 | Do the module's MQTT settings survive a power cycle, and can the broker be changed to a local one? | Only testable by doing it (see section 9); needs approval. |
+| 2 | Service table and MTU | Resolved in section 2.1. |
+| 3 | Does the module forward anything besides AT commands over BLE? | Unknown; no PetPad app evidence. `AT+GMR` identifies the radio, not the heater MCU or the UART protocol. |
+| 4 | Wi-Fi MAC and topic | Wi-Fi ends `:14`, BLE `:16`. A fresh subscription, not a special topic shape, enables forwarding. |
+| 5 | Concurrent operation | The mat advertises and accepts BLE while online over Wi-Fi. Two simultaneous BLE centrals have not been tested. |
+| 6 | Persistence | Local broker settings survive reboot; see section 9. |
 
 ---
 
@@ -293,6 +303,6 @@ A "read-only" connection here means: connect, discover services, read characteri
 | Text decode | `hexIntListToString @0x64b79c` | `device/ElectricSocksInfo.dart` |
 | After-connect map | `onDeviceConnectedSuccessMap @0x6b5ab4` | `deviceConfig/onDeviceConnectedSuccess.dart` |
 | Provisioning UI | `@0xcd86f8` (calls `Api.updateDevice`) | `pages/wifiNetworking/wifi_networking_controller.dart` |
-| OTA gate | list `@0xbd1524`, `canStartOta @0x87a804` | `pages/user/firmwareUpgrade/firmware_upgrade_controller.dart` |
+| OTA list filter | list `@0xbd1524`, filter `@0x879010`, `_errorMessage @0x87a804` | `pages/user/firmwareUpgrade/firmware_upgrade_controller.dart` |
 | Control screen | PetPad: `petHeatingPad_controller.dart` | `pages/home/device/petHeatingPad/` |
 | MQTT classes (other doc) | `PetPadDevice` (class id 6017), `PetBedDevice` (class id 6018) | `wifiDevice/PetPadInfo.dart`, `wifiDevice/PetBedInfo.dart` |

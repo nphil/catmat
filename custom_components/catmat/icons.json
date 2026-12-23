@@ -63,6 +63,24 @@
     "sensor": {
       "timer_remaining": {
         "default": "mdi:timer-sand"
+      },
+      "temperature": {
+        "default": "mdi:thermometer"
+      },
+      "connection": {
+        "default": "mdi:lan-connect",
+        "state": {
+          "online": "mdi:check-network-outline",
+          "enabling": "mdi:progress-clock",
+          "no_controls": "mdi:bluetooth-off",
+          "reconnecting": "mdi:wifi-sync",
+          "no_wifi": "mdi:wifi-off",
+          "no_power": "mdi:power-plug-off-outline",
+          "offline": "mdi:lan-disconnect"
+        }
+      },
+      "last_power_cut": {
+        "default": "mdi:power-plug-off-outline"
       }
     },
     "switch": {

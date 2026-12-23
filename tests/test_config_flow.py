@@ -54,7 +54,7 @@ def service_info(address: str = ADDRESS, name: str | None = "SK-PetPad-01", conn
 
 
 @pytest.fixture(autouse=True)
-def _env(socket_enabled, fast_commands, monkeypatch) -> None:
+def _env(socket_enabled, monkeypatch) -> None:
     monkeypatch.setattr(provisioning, "POLL_TICK", 0.02)
     with patch(SOURCE_IP, return_value="127.0.0.1"):
         yield
@@ -95,7 +95,7 @@ async def _to_provisioning(hass: HomeAssistant, port: int, *, name: str = "Bed m
 # -- happy path ----------------------------------------------------------------------------------
 
 
-async def test_bluetooth_discovery_sets_up_a_working_mat(hass, ble, free_port) -> None:
+async def test_bluetooth_discovery_sets_up_a_working_mat(hass, ble, ble_side, free_port) -> None:
     result = await _to_provisioning(hass, free_port)
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "Bed mat"
@@ -115,16 +115,20 @@ async def test_bluetooth_discovery_sets_up_a_working_mat(hass, ble, free_port) -
 
     # exactly the documented AT dialogue, in order, one line per write without response
     prefixes = [line.split("=")[0].split("?")[0] for line in ble.lines]
-    assert prefixes == ["AT+CIPSTAMAC", "AT+CWJAP", "AT+MQTTUSERCFG", "AT+MQTTCONN", "AT+MQTTSUB", "AT+MQTTPUBSET"]
+    assert prefixes == [
+        "AT+CIPSTAMAC", "AT+CWJAP", "AT+MQTTUSERCFG", "AT+MQTTCONN", "AT+MQTTSUB", "AT+MQTTPUBSET", "AT+CWRECONNCFG",
+    ]  # fmt: skip
     assert ble.lines[1] == f'AT+CWJAP="HomeNet","{WIFI_PASSWORD}"'
     assert ble.lines[3] == f'AT+MQTTCONN=0,"127.0.0.1",{free_port},1'
     assert ble.lines[5] == 'AT+MQTTPUBSET=0,"device/SK-PetPad-0100:00:5e:00:53:14/status",1,0'
+    assert ble.lines[6] == "AT+CWRECONNCFG=5,0"
     assert all(w.endswith(b"\r\n") for w in ble.writes) and not any(ble.write_responses)
     assert ble.disconnected and ble.notify_stopped
 
     # the mat's live MQTT session was handed to the entry: it shows state without reconnecting
     await hass.async_block_till_done()
-    await until(lambda: entry.runtime_data.status is not None)
+    await until(lambda: entry.runtime_data.controls.ready)
+    assert ble_side.visits == []  # setup itself switched the controls on
     assert hass.states.get("climate.bed_mat").state == "off"
     assert hass.states.get("binary_sensor.bed_mat_connected").state == "on"
     assert async_get_broker(hass).sessions == 1

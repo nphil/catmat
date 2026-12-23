@@ -1,13 +1,15 @@
-"""Provision a mat over Bluetooth: join it to Wi-Fi and point it at our broker (ESP-AT lines on ffc3).
+"""Talk to the mat's Wi-Fi module over Bluetooth (ESP-AT lines on ffc3): provisioning, and the dialogue behind `Controls`.
 
-This is the only place that opens a GATT link, and only while the config flow runs. The link is always
-released in `finally`. The Wi-Fi password and the MQTT password are never logged.
+This is the only place that opens a GATT link. One at a time per mat, always released in `finally`. The Wi-Fi password
+and the MQTT password are never logged.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections import defaultdict
+from collections.abc import Awaitable, Callable
+import contextlib
 from dataclasses import dataclass, field
 import logging
 
@@ -16,6 +18,7 @@ from bleak.exc import BleakError
 from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
+from homeassistant.util.hass_dict import HassKey
 
 from . import protocol
 from .broker import DeviceLink
@@ -45,6 +48,14 @@ STAGE_MQTT_USER = "mqtt_user"
 STAGE_MQTT_CONNECT = "mqtt_connect"
 STAGE_SUBSCRIBE = "subscribe"
 STAGE_PUBSET = "publish_topic"
+
+
+_LOCKS: HassKey[defaultdict[str, asyncio.Lock]] = HassKey("catmat_bluetooth_locks")
+
+
+def _bluetooth_lock(hass: HomeAssistant, address: str) -> asyncio.Lock:
+    """The module takes one Bluetooth connection: setup, the control path and the `send_at` action take turns."""
+    return hass.data.setdefault(_LOCKS, defaultdict(asyncio.Lock))[address]
 
 
 class ProvisioningError(Exception):
@@ -179,7 +190,18 @@ async def async_provision(
     """Run the six provisioning steps. `prepare(identity)` must register the broker link and return it
     before `AT+MQTTCONN` is sent, so the broker already accepts the mat when it connects.
     """
-    client = await (connect or async_connect_client)(hass, request.address)
+    async with _bluetooth_lock(hass, request.address):
+        return await _async_provision(hass, request, prepare, on_stage_done, connect or async_connect_client)
+
+
+async def _async_provision(
+    hass: HomeAssistant,
+    request: ProvisionRequest,
+    prepare: PrepareLink,
+    on_stage_done: StageDone | None,
+    connect: Callable[[HomeAssistant, str], Awaitable[BleakClient]],
+) -> ProvisionResult:
+    client = await connect(hass, request.address)
     dialog = _Dialog()
     try:
         try:
@@ -252,6 +274,8 @@ async def async_provision(
             external=lambda: link.subscribes > subscribes,
         )
         await step(STAGE_PUBSET, protocol.at_mqtt_pubset(identity.status_topic), TIMEOUT_PUBSET, protocol.eval_ok)
+        with contextlib.suppress(ProvisioningError):  # joining a network resets this; setup works without it
+            await step("wifi_retry", protocol.AT_WIFI_RETRY.encode() + b"\r\n", TIMEOUT_PUBSET, protocol.eval_ok)
         return ProvisionResult(identity, ":".join(mac[i : i + 2] for i in range(0, 12, 2)))
     finally:
         await _release(client)
@@ -263,34 +287,29 @@ async def async_at_dialogue(
     lines: list[str],
     wait: float,
     *,
-    matchers: Sequence[Callable[[str], bool] | None] | None = None,
+    done: Callable[[str], bool] | None = None,
 ) -> list[dict[str, str]]:
     """Send AT lines to the mat over Bluetooth and return what it answered to each.
 
-    When `matchers` is given, each non-None predicate returns early for its line once satisfied
-    (capped at `wait` seconds). Without a matcher, the full `wait` window is collected.
+    Each answer is collected for `wait` seconds, or until `done(answer)` holds.
     """
-    client = await async_connect_client(hass, address)
-    dialog = _Dialog()
-    transcript: list[dict[str, str]] = []
-    try:
+    async with _bluetooth_lock(hass, address):
+        client = await async_connect_client(hass, address)
+        dialog = _Dialog()
+        transcript: list[dict[str, str]] = []
         try:
-            await client.start_notify(CHAR_UUID, lambda _char, data: dialog.feed(data))
-        except (BleakError, KeyError, TimeoutError) as err:
-            raise ProvisioningError("ble_error", STAGE_CONNECT) from err
-        for index, line in enumerate(lines):
-            dialog.reset()
-            await _write_line(client, line.encode() + b"\r\n", STAGE_CONNECT)
-            matcher = matchers[index] if matchers is not None and index < len(matchers) else None
-            if matcher is not None:
-                reply = await dialog.wait_until(matcher, wait)
-            else:
-                await asyncio.sleep(wait)
-                reply = dialog._buffer  # noqa: SLF001 - same module
-            transcript.append({"sent": line, "reply": reply})
-        return transcript
-    finally:
-        await _release(client)
+            try:
+                await client.start_notify(CHAR_UUID, lambda _char, data: dialog.feed(data))
+            except (BleakError, KeyError, TimeoutError) as err:
+                raise ProvisioningError("ble_error", STAGE_CONNECT) from err
+            for line in lines:
+                dialog.reset()
+                await _write_line(client, line.encode() + b"\r\n", STAGE_CONNECT)
+                reply = await dialog.wait_until(done or (lambda _text: False), wait)
+                transcript.append({"sent": line, "reply": reply})
+            return transcript
+        finally:
+            await _release(client)
 
 
 async def _release(client: BleakClient) -> None:

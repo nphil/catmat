@@ -1,151 +1,218 @@
-"""Runtime model of one mat: link state, latest status frame, command pipeline."""
+"""Runtime model of one mat: is it there, what does it report, and did it do what it was told?"""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Coroutine
-from dataclasses import replace
-from functools import partial
-from datetime import datetime, time
+from collections import Counter, deque
+from collections.abc import Awaitable, Callable, Sequence
+import contextlib
+from dataclasses import dataclass, field, replace
+from datetime import datetime, time, timedelta
 import logging
 from time import monotonic
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from homeassistant.components import bluetooth
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.util import dt as dt_util
 
 from . import protocol
 from .broker import CatMatBroker, DeviceLink
 from .const import (
-    ARM_INITIAL_DELAY,
-    ARM_REARM_COOLDOWN,
-    ARM_RETRY_DELAYS,
-    ARM_TIMEOUT,
-    ARM_WAIT,
+    BLUETOOTH_FRESH,
     CLOCK_SYNC_MIN_INTERVAL,
     COMMAND_GAP,
+    COMMAND_TIMEOUT,
+    COMMAND_TRIES,
     CONF_COMMAND_TOPIC,
     CONF_PASSWORD_MQTT,
     CONF_USERNAME,
+    CONFIRM_WAITS,
+    DEFAULT_SCHEDULE_HOURS,
     DOMAIN,
-    INITIAL_QUERY_RETRY,
-    OPTIMISTIC_STALE_GRACE,
-    OPTIMISTIC_WINDOW,
-    QUERY_AFTER_COMMAND,
+    DROP_AFTER,
+    HOLD,
+    STALE_AFTER,
     SUBSCRIBE_GRACE,
-    UNCONFIRMED_STATUS_LIMIT,
+    TICK,
+    Connection,
 )
-from .protocol import MatStatus
-from .provisioning import ProvisioningError, async_at_dialogue
+from .controls import Controls
+from .memory import MemoryStore
+from .protocol import AFTER_FAST_HEAT_C, FAST_HEAT_C, MatStatus, Schedule
+from .steady import Steady
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
 
-_ARM_SUCCESS_MARKERS = ("+MQTTSUB:OK", "+MQTTAUTOSUB:OK", "ALREADY SUBSCRIBE")
+# After this many failures in a row the integration stops trying to put something back.
+_GIVE_UP_AFTER = 3
+# Two reports in a row are at most this far apart.
+_ONE_REPORT = 10.0
 
 
-def _arm_unsub_done(text: str) -> bool:
-    return "ERROR" in text or any(line.strip() == "OK" for line in text.splitlines())
+@dataclass(frozen=True, slots=True)
+class _Step:
+    """One frame, and how the mat's status looks once it obeyed. The frame is built when it is sent."""
+
+    frame: Callable[[], bytes]
+    done: Callable[[MatStatus], bool]
+    needed: Callable[[MatStatus], bool] = lambda _status: True
 
 
-def _arm_sub_done(text: str) -> bool:
-    return "ERROR" in text or any(marker in text for marker in _ARM_SUCCESS_MARKERS)
+@dataclass(eq=False, slots=True)
+class _Change:
+    """Something the user asked for, shown at once and followed until the mat reports it."""
+
+    apply: Callable[[MatStatus], MatStatus]
+    done: Callable[[MatStatus], bool] | None = None  # of the step that waits for its answer
+    confirmed: bool = False
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+class _Replaced(Exception):
+    """A newer change of the same thing took over."""
 
 
 class CatMatDevice:
-    """One mat. Push model: the mat's MQTT session is the availability, its status frames are the state.
+    """One mat. It reports by itself every 6 s; those reports are the state, and their absence is the outage.
 
-    Nothing here ever starts heating by itself: the only frames sent without a user action are the
-    status query (`55AA070000CC`) and the clock sync (`55AA10..`).
+    Nothing here starts heating without a user action. By itself it sends status requests, the clock, the user's own
+    schedule and display unit after a power cut, and the user's own (lower) target after Fast heat.
     """
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, broker: CatMatBroker) -> None:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry, broker: CatMatBroker, memory: MemoryStore) -> None:
         self.hass = hass
         self.entry = entry
         self.broker = broker
-        data = entry.data
+        self.memory = memory
         self.link = DeviceLink(
-            data[CONF_USERNAME],
-            data[CONF_PASSWORD_MQTT],
-            data[CONF_COMMAND_TOPIC],
+            entry.data[CONF_USERNAME],
+            entry.data[CONF_PASSWORD_MQTT],
+            entry.data[CONF_COMMAND_TOPIC],
             on_connected=self._on_connected,
             on_ready=self._on_ready,
             on_disconnected=self._on_disconnected,
             on_message=self._on_message,
         )
-        self.connected = False
-        self.status: MatStatus | None = None
-        self.frames_sent = 0
-        self._optimistic: MatStatus | None = None
-        self._optimistic_apply: Callable[[MatStatus], MatStatus] | None = None
-        self._pending_expect: Callable[[MatStatus], bool] | None = None
-        self._pending_sent_at = 0.0
-        self._pending_unconfirmed = 0
-        self._pending_check_armed = False
-        self._last_rearm: float | None = None
-        self._status_seq = 0
+        self.controls = Controls(
+            hass,
+            entry,
+            memory,
+            ask=self._async_ask,
+            talking=lambda: self._alive,
+            changed=self._controls_changed,
+            note=self.note,
+        )
+        self.connected = False  # an MQTT session is open
+        self.status: MatStatus | None = None  # the last report, for as long as it may be shown
+        self.view: MatStatus | None = None  # the same with the changes under way on top: what the entities show
+        self.events: deque[str] = deque(maxlen=60)
+        self.counts: Counter[str] = Counter()
+        self._steady = Steady()
+        self._heard = self._connected_at = self._ticked = monotonic()
+        self._taken = float("-inf")  # when the last report was used
+        self._last_report: datetime | None = None
+        self._first_report = True  # of this MQTT session
+        self._bluetooth_works = False  # the mat was heard over Bluetooth in this run, so its silence means something
+        self._changes: dict[str, _Change] = {}
+        self._shown: object = None
         self._listeners: list[CALLBACK_TYPE] = []
         self._lock = asyncio.Lock()
         self._last_send = 0.0
-        self._last_clock_sync: float | None = None
-        self._stopped = False
-        self._cancel_expire: CALLBACK_TYPE | None = None
-        self._cancel_check: CALLBACK_TYPE | None = None
-        self._cancel_retry: CALLBACK_TYPE | None = None
-        self._cancel_sub_check: CALLBACK_TYPE | None = None
-        self.commands_ready = False  # command path armed over Bluetooth in the current MQTT session
-        self._session = 0
-        self._arm_task: asyncio.Task[None] | None = None
-        self._arm_wake = asyncio.Event()
-
-    @property
-    def _issue_id(self) -> str:
-        return f"not_subscribed_{self.entry.entry_id}"
-
-    @callback
-    def _check_subscribed(self, _now: datetime) -> None:
-        """Connected but never subscribed to the command topic: controls cannot work, say so."""
-        self._cancel_sub_check = None
-        if self.connected and not self.link.ready:
-            _LOGGER.warning("Mat %s is connected but not listening for commands; run Reconfigure", self.entry.title)
-            ir.async_create_issue(
-                self.hass,
-                DOMAIN,
-                self._issue_id,
-                is_fixable=False,
-                severity=ir.IssueSeverity.WARNING,
-                translation_key="not_subscribed",
-                translation_placeholders={"name": self.entry.title},
-            )
+        self._last_clock_sync = float("-inf")
+        self._job: asyncio.Task[None] | None = None
+        self._job_failures = 0
+        self._stop_ticking: CALLBACK_TYPE | None = None
+        self._cancel_subscribe_check: CALLBACK_TYPE | None = None
 
     # -- lifecycle ----------------------------------------------------------------------------
 
     def start(self) -> None:
+        self._stop_ticking = async_track_time_interval(self.hass, self._tick, timedelta(seconds=TICK))
         self.broker.register(self.link)
 
     def stop(self) -> None:
-        self._stopped = True
-        self._cancel_arm()
-        self._cancel_timers()
-        self._cancel(self._cancel_sub_check)
-        self._cancel_sub_check = None
-        self._clear_pending_expect()
+        if self._stop_ticking is not None:
+            self._stop_ticking()
+        self._cancel_check()
+        self.controls.stop()
+        if self._job is not None:
+            self._job.cancel()
+        abandoned, self._changes = self._changes, {}
+        for change in abandoned.values():
+            change.wake.set()
         self.broker.unregister(self.link)
         self.connected = False
         self._listeners.clear()
+        for issue in ("not_subscribed", "commands_not_armed"):
+            self._set_issue(issue, False)
 
-    # -- state for entities -------------------------------------------------------------------
+    @callback
+    def remember_when(self) -> None:
+        """Before Home Assistant goes away: when the mat was last heard, to tell a power cut from a long pause later."""
+        if self._last_report is not None:
+            self.memory.data.last_seen = self._last_report.isoformat(timespec="seconds")
+            self.memory.save()
+
+    @callback
+    def note(self, event: str) -> None:
+        """One line of the diary in the diagnostics download."""
+        _LOGGER.debug("%s: %s", self.entry.title, event)
+        self.events.append(f"{dt_util.now().isoformat(timespec='seconds')} {event}")
+
+    # -- what the entities show ---------------------------------------------------------------
 
     @property
-    def state(self) -> MatStatus | None:
-        """What entities show: the optimistic overlay (at most 3 s) over the last status frame."""
-        return self._optimistic or self.status
+    def _alive(self) -> bool:
+        """The connection is open and not silent (a new one gets time for its first report)."""
+        return self.connected and monotonic() - max(self._heard, self._connected_at) < STALE_AFTER
+
+    @property
+    def talking(self) -> bool:
+        return self._alive and self.status is not None
+
+    @property
+    def temperature(self) -> int | None:
+        return self._steady.temperature if self.view is not None and self.view.running else None
+
+    @property
+    def warming(self) -> bool:
+        """Running and still below its target. The mat does not report its element."""
+        if self.view is None or not self.view.running:
+            return False
+        if (temperature := self.temperature) is None:
+            return True
+        # A target the user just changed counts before the mat reports it.
+        if self.status is not None and self.view.target_c != self.status.target_c:
+            return temperature < self.view.target_c
+        return self._steady.warming
+
+    @property
+    def minutes_left(self) -> int | None:
+        return self.view.timer_total if self.view is not None and self.view.running else None
+
+    @property
+    def connection(self) -> Connection:
+        if self.talking:
+            if self.controls.ready:
+                return Connection.ONLINE
+            return Connection.NO_CONTROLS if self.controls.blocked else Connection.ENABLING
+        if self.connected or monotonic() - self._heard < HOLD:
+            return Connection.RECONNECTING
+        if self._heard_over_bluetooth():
+            return Connection.NO_WIFI
+        return Connection.NO_POWER if self._bluetooth_works else Connection.OFFLINE
+
+    def _heard_over_bluetooth(self) -> bool:
+        info = bluetooth.async_last_service_info(self.hass, self.entry.data[CONF_ADDRESS], connectable=False)
+        return info is not None and monotonic() - info.time < BLUETOOTH_FRESH
 
     @callback
     def async_add_listener(self, update: CALLBACK_TYPE) -> CALLBACK_TYPE:
@@ -160,134 +227,113 @@ class CatMatDevice:
 
     @callback
     def _notify(self) -> None:
+        """Recompute the view, wake waiting changes, and write the entities if anything they show changed."""
+        view = self.status
+        if view is not None:
+            for change in self._changes.values():
+                view = change.apply(view)
+        self.view = view
+        for change in self._changes.values():
+            change.wake.set()
+        memory = self.memory.data
+        shown = (
+            view and replace(view, measured_c=0),
+            self.temperature,
+            self.warming,
+            self.connection,
+            self.controls.ready,
+            memory.power_cut,
+            memory.restored,
+        )
+        if shown == self._shown:
+            return
+        self._shown = shown
+        self._set_issue("commands_not_armed", self.controls.blocked)
         for update in list(self._listeners):
             update()
 
-    # -- broker callbacks ---------------------------------------------------------------------
+    # -- the link -----------------------------------------------------------------------------
 
     @callback
     def _on_connected(self) -> None:
-        _LOGGER.info("Mat %s connected", self.entry.title)
-        self._reset_state()
+        self.note(f"connected after {monotonic() - self._heard:.0f} s without a report")
         self.connected = True
-        self.commands_ready = False
-        self._session += 1
-        self._cancel_arm()
-        self._cancel(self._cancel_sub_check)
-        self._cancel_sub_check = async_call_later(self.hass, SUBSCRIBE_GRACE, self._check_subscribed)
+        self._connected_at = monotonic()
+        self._first_report = True
+        self._cancel_check()
+        self._cancel_subscribe_check = async_call_later(self.hass, SUBSCRIBE_GRACE, self._check_subscribed)
+        self.controls.start()
         self._notify()
-        # Brief settle delay so MQTT CONNECT + SUBSCRIBE finish before BLE opens; also subscribes if needed.
-        self.async_arm(delay=ARM_INITIAL_DELAY)
 
     @callback
     def _on_ready(self) -> None:
-        """The mat subscribed to its command topic: ask for the first status frame."""
-        ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
-        self._spawn(self._async_publish_quietly(protocol.build_query()), "initial query")
-        self._cancel(self._cancel_retry)
-        self._cancel_retry = async_call_later(self.hass, INITIAL_QUERY_RETRY, self._initial_retry)
-
-    # -- command path ---------------------------------------------------------------------------
-    #
-    # The mat's Wi-Fi module (ESP32-C2, AT firmware 1.0.2) hands MQTT commands to the heater controller only
-    # after an `AT+MQTTSUB` sent over Bluetooth in the current MQTT session. Subscriptions it restores by itself
-    # after a reconnect (HA restart, power cut, Wi-Fi blip) are acknowledged but not forwarded (live, 2026-12-15).
-    # So after every (re)connect, re-subscribe the command topic once over Bluetooth.
-
-    @callback
-    def async_arm(self, *, delay: float = 0.0) -> None:
-        """Start arming the command path for the current session, or wake a pending retry sleep immediately."""
-        if self._arm_task is not None and not self._arm_task.done():
-            if delay == 0.0:
-                self._arm_wake.set()
-            return
-        if self._stopped or not self.connected:
-            return
-        self._arm_wake.clear()
-        self._arm_task = self._spawn(self._async_arm(self._session, delay), "arm command path")
-
-    async def _sleep_or_wake(self, seconds: float) -> None:
-        if seconds <= 0:
-            return
-        self._arm_wake.clear()
-        try:
-            await asyncio.wait_for(self._arm_wake.wait(), timeout=seconds)
-        except TimeoutError:
-            pass
-        finally:
-            self._arm_wake.clear()
-
-    @callback
-    def _cancel_arm(self) -> None:
-        task, self._arm_task = self._arm_task, None
-        if task is not None and not task.done():
-            task.cancel()
-
-    async def _async_arm(self, session: int, delay: float) -> None:
-        topic = self.link.command_topic
-        lines = [f"AT+MQTTUNSUB=0,{protocol.at_quote(topic)}", f"AT+MQTTSUB=0,{protocol.at_quote(topic)},1,1000"]
-        matchers = (_arm_unsub_done, _arm_sub_done)
-        total_attempts = len(ARM_RETRY_DELAYS) + 1
-        current = asyncio.current_task()
-        try:
-            if delay > 0:
-                await self._sleep_or_wake(delay)
-            for attempt in range(1, total_attempts + 1):
-                if self._stopped or not self.connected or session != self._session:
-                    return
-                try:
-                    async with asyncio.timeout(ARM_TIMEOUT):
-                        transcript = await async_at_dialogue(
-                            self.hass, self.entry.data[CONF_ADDRESS], lines, ARM_WAIT, matchers=matchers
-                        )
-                except (ProvisioningError, TimeoutError) as err:
-                    _LOGGER.debug("Arming the command path failed (attempt %d/%d): %s", attempt, total_attempts, err)
-                else:
-                    reply = transcript[-1]["reply"]
-                    if any(marker in reply for marker in _ARM_SUCCESS_MARKERS):
-                        if session == self._session and self.connected:
-                            self.commands_ready = True
-                            ir.async_delete_issue(self.hass, DOMAIN, self._arm_issue_id)
-                            _LOGGER.debug("Command path armed for %s", self.entry.title)
-                            self._notify()
-                        return
-                    _LOGGER.debug("Unexpected reply while arming: %r", reply)
-                if attempt <= len(ARM_RETRY_DELAYS):
-                    await self._sleep_or_wake(ARM_RETRY_DELAYS[attempt - 1])
-            if session == self._session and self.connected and not self._stopped:
-                _LOGGER.warning("Could not reach %s over Bluetooth to enable its controls", self.entry.title)
-                ir.async_create_issue(
-                    self.hass,
-                    DOMAIN,
-                    self._arm_issue_id,
-                    is_fixable=False,
-                    severity=ir.IssueSeverity.WARNING,
-                    translation_key="commands_not_armed",
-                    translation_placeholders={"name": self.entry.title},
-                )
-        except asyncio.CancelledError:
-            _LOGGER.debug("Arming task cancelled for %s", self.entry.title)
-            raise
-        finally:
-            if self._arm_task is current:
-                self._arm_task = None
-            if session != self._session and self.connected and not self.commands_ready and not self._stopped:
-                self.async_arm(delay=ARM_INITIAL_DELAY)  # the mat reconnected while this attempt ran: arm the new session
-
-    @property
-    def _arm_issue_id(self) -> str:
-        return f"commands_not_armed_{self.entry.entry_id}"
+        """The mat subscribed to its command topic. Also happens when `Controls` renews the subscription."""
+        self._set_issue("not_subscribed", False)
+        self.controls.subscribed()
 
     @callback
     def _on_disconnected(self) -> None:
-        if self.connected:
-            _LOGGER.info("Mat %s disconnected", self.entry.title)
-        self._reset_state()
+        self.note("disconnected")
+        self.counts["disconnects"] += 1
         self.connected = False
-        self.commands_ready = False
-        self._session += 1
-        self._cancel_arm()
+        self._cancel_check()
+        self.controls.stop()
         self._notify()
+
+    @callback
+    def _tick(self, _now: datetime) -> None:
+        """Every few seconds: silence is the only sign of a dead link."""
+        now = monotonic()
+        was_stuck, self._ticked = now - self._ticked > 3 * TICK, now
+        if was_stuck:
+            return  # Home Assistant itself did not listen; the reports are waiting to be read
+        if self._heard_over_bluetooth():
+            self._bluetooth_works = True
+        if self.status is not None and now - self._heard > HOLD:
+            self.note("gone")
+            self.counts["outages"] += 1
+            self.status = None
+            self._steady = Steady()
+        if self.connected and now - max(self._heard, self._connected_at) > DROP_AFTER:
+            self.note("closed a silent connection")
+            self.broker.drop(self.link)
+        self._notify()
+
+    @callback
+    def _check_subscribed(self, _now: datetime) -> None:
+        """Connected but never subscribed to the command topic: controls cannot work, say so."""
+        self._cancel_subscribe_check = None
+        if self.connected and not self.link.ready:
+            _LOGGER.warning("Mat %s is connected but not listening for commands; run Reconfigure", self.entry.title)
+            self._set_issue("not_subscribed", True)
+
+    def _cancel_check(self) -> None:
+        if self._cancel_subscribe_check is not None:
+            self._cancel_subscribe_check()
+            self._cancel_subscribe_check = None
+
+    @callback
+    def _set_issue(self, key: str, active: bool) -> None:
+        issue_id = f"{key}_{self.entry.entry_id}"
+        if not active:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=key,
+            translation_placeholders={"name": self.entry.title},
+        )
+
+    @callback
+    def _controls_changed(self) -> None:
+        self._notify()
+        self._upkeep()
+
+    # -- reports ------------------------------------------------------------------------------
 
     @callback
     def _on_message(self, topic: str, payload: bytes) -> None:
@@ -296,214 +342,332 @@ class CatMatDevice:
         if status is None:
             _LOGGER.debug("Ignoring a %d-byte message from the mat that is not a status frame", len(payload))
             return
-        self._status_seq += 1
+        self._heard = monotonic()
+        self.controls.heard()
+        if not status.timer_plausible:
+            if self._heard - self._taken < _ONE_REPORT:
+                return  # the one garbled report at the end of a run; the next one, 6 s later, is right
+            status = replace(status, timer_hours=0, timer_minutes=0)
+        self._taken = self._heard
         self.status = status
-        expect = self._pending_expect
-        if expect is not None and expect(status):
-            self._clear_optimistic()
-            self._cancel(self._cancel_check)
-            self._cancel_check = None
-            self._clear_pending_expect()
-        elif expect is not None and monotonic() - self._pending_sent_at < OPTIMISTIC_STALE_GRACE:
-            if self._optimistic is not None and self._optimistic_apply is not None:
-                self._optimistic = self._optimistic_apply(status)
-        else:
-            self._clear_optimistic()
-            self._cancel(self._cancel_check)
-            self._cancel_check = None
-            if expect is not None:
-                if self._pending_check_armed and self.commands_ready:
-                    self._pending_unconfirmed += 1
-                    if self._pending_unconfirmed >= UNCONFIRMED_STATUS_LIMIT:
-                        self._clear_pending_expect()
-                        self._maybe_rearm_unconfirmed()
-                else:
-                    self._clear_pending_expect()
+        self._steady.update(status, self._heard)
+        for change in self._changes.values():
+            if change.done is not None and change.done(status):
+                change.confirmed = True
+        self._remember(status)
         self._notify()
-        self._maybe_sync_clock(status)
+        self._upkeep()
+
+    def _remember(self, status: MatStatus) -> None:
+        """Keep what a power cut wipes, and notice when it did."""
+        memory = self.memory.data
+        now = dt_util.now()
+        if self._first_report:
+            self._first_report = False
+            self._check_power_cut(status, now)
+            if memory.schedule is not None and status.schedule_blank:
+                memory.restoring = True
+        self._last_report = now
+
+        if not memory.restoring:
+            if not status.schedule_blank:
+                memory.schedule = status.schedule
+            memory.fahrenheit = status.fahrenheit
+
+        # After Fast heat the mat stays at 50 degrees, or at 55 when it was stopped, and then even starts in Fast heat.
+        if status.fast_heat:
+            memory.fast = True
+        elif memory.fast and (
+            status.sleep_mode  # the mat puts the target back itself when Sleep ends
+            or memory.target is None
+            or status.target_c not in (FAST_HEAT_C, AFTER_FAST_HEAT_C)
+            or status.target_c <= memory.target
+        ):
+            memory.fast = False
+        if not (memory.fast or status.fast_heat or status.sleep_mode):
+            memory.target = status.target_c
+        self.memory.save()
+
+    def _check_power_cut(self, status: MatStatus, now: datetime) -> None:
+        """After a power cut the mat is off, has measured nothing yet, and its clock counts from midnight."""
+        memory = self.memory.data
+        last_seen = self._last_report or (dt_util.parse_datetime(memory.last_seen) if memory.last_seen else None)
+        running_for = timedelta(hours=status.clock_hour, minutes=status.clock_minute)
+        if (
+            last_seen is None
+            or status.running
+            or status.measured_c
+            or not protocol.clock_is_wrong(status, now)
+            or running_for > now - last_seen + timedelta(minutes=2)
+        ):
+            return
+        back = now - running_for
+        memory.power_back = back.isoformat(timespec="seconds")
+        memory.power_cut = (self._last_report or back).isoformat(timespec="seconds")
+        memory.restored = None
+        memory.restoring = memory.schedule is not None or memory.fahrenheit is not None
+        self.counts["power_cuts"] += 1
+        self.note("power was cut")
+
+    # -- what the integration does by itself -----------------------------------------------------
 
     @callback
-    def _maybe_rearm_unconfirmed(self) -> None:
-        now = monotonic()
-        if self._last_rearm is not None and now - self._last_rearm < ARM_REARM_COOLDOWN:
+    def _upkeep(self) -> None:
+        """Put right what the mat lost or got wrong, one thing at a time. Nothing in here starts the heater."""
+        if self._job is not None or self.status is None or not self.controls.ready:
             return
-        self._last_rearm = now
-        _LOGGER.warning("Command to %s was not confirmed; re-arming controls", self.entry.title)
-        self.commands_ready = False
-        self.async_arm()
+        if (job := self._next_job(self.status)) is not None:
+            # Not eager: a job that ends before it is assigned here would block all later ones.
+            self._job = self.entry.async_create_background_task(
+                self.hass, self._async_do(job), f"{DOMAIN} upkeep", eager_start=False
+            )
 
-    def _clear_optimistic(self) -> None:
-        self._optimistic = None
-        self._optimistic_apply = None
-        self._cancel(self._cancel_expire)
-        self._cancel_expire = None
+    def _next_job(self, status: MatStatus) -> Callable[[], Awaitable[None]] | None:
+        memory = self.memory.data
+        clock_is_wrong = protocol.clock_is_wrong(status, dt_util.now())
+        if self._clock_is_due(status) and monotonic() - self._last_clock_sync > CLOCK_SYNC_MIN_INTERVAL:
+            return self._async_set_clock
+        # Clock first: after a power cut it counts from 00:00, and a schedule that starts at 00:00 would start right away.
+        if memory.restoring and not clock_is_wrong:
+            if memory.schedule is not None and status.schedule != memory.schedule and "schedule" not in self._changes:
+                return lambda: self._async_send_schedule(memory.schedule)
+            if memory.fahrenheit not in (None, status.fahrenheit) and "unit" not in self._changes:
+                return lambda: self.async_set_fahrenheit(memory.fahrenheit)
+            self._finish_restoring(True)
+        if memory.fast and not status.fast_heat and not self._changes.keys() & {"target", "run"}:
+            return lambda: self.async_set_target(memory.target)
+        return None
 
-    def _clear_pending_expect(self) -> None:
-        self._pending_expect = None
-        self._pending_sent_at = 0.0
-        self._pending_unconfirmed = 0
-        self._pending_check_armed = False
+    async def _async_do(self, job: Callable[[], Awaitable[None]]) -> None:
+        try:
+            await job()
+        except HomeAssistantError as err:
+            if self.talking:  # a lost connection is no refusal
+                self._job_failures += 1
+            self.note(f"upkeep failed: {err}")
+            if self._job_failures >= _GIVE_UP_AFTER:
+                self._job_failures = 0
+                self.memory.data.fast = False
+                if self.memory.data.restoring:
+                    self._finish_restoring(False)
+            self._job = None  # the next report tries again
+        else:
+            self._job_failures = 0
+            self._job = None
+            self._upkeep()
 
-    def _reset_state(self) -> None:
-        self.status = None
-        self._optimistic = None
-        self._optimistic_apply = None
-        self._clear_pending_expect()
-        self._cancel_timers()
-
-    # -- timers / background work -------------------------------------------------------------
+    def _finish_restoring(self, worked: bool) -> None:
+        self.memory.data.restoring = False
+        self.memory.data.restored = worked
+        self.memory.save()
+        self.note("settings put back" if worked else "could not put the settings back")
+        if not worked:
+            _LOGGER.warning("%s lost its schedule in a power cut and did not take it back", self.entry.title)
+        self._notify()
 
     @staticmethod
-    def _cancel(cancel: CALLBACK_TYPE | None) -> None:
-        if cancel is not None:
-            cancel()
-
-    def _cancel_timers(self) -> None:
-        for cancel in (self._cancel_expire, self._cancel_check, self._cancel_retry):
-            self._cancel(cancel)
-        self._cancel_expire = self._cancel_check = self._cancel_retry = None
-
-    def _spawn(self, coro: Coroutine[Any, Any, None], name: str) -> asyncio.Task[None] | None:
-        if self._stopped:
-            coro.close()
-            return None
-        return self.entry.async_create_background_task(self.hass, coro, f"{DOMAIN} {name}")
-
-    @callback
-    def _initial_retry(self, _now: datetime) -> None:
-        self._cancel_retry = None
-        if self.connected and self.status is None:
-            self._spawn(self._async_publish_quietly(protocol.build_query()), "query retry")
-
-    @callback
-    def _expire_optimistic(self, _now: datetime) -> None:
-        self._cancel_expire = None
-        if self._optimistic is not None:
-            self._optimistic = None
-            self._optimistic_apply = None
-            self._notify()
-
-    @callback
-    def _check_status(self, seq: int, _now: datetime) -> None:
-        self._cancel_check = None
-        if self.connected and (self._optimistic is not None or self._status_seq == seq):
-            self._spawn(self._async_publish_quietly(protocol.build_query()), "query after command")
-
-    async def _async_publish_quietly(self, frame: bytes) -> None:
-        """Background frames (query, clock) fail silently when the mat has gone away."""
-        try:
-            await self._async_publish(frame)
-        except HomeAssistantError as err:
-            _LOGGER.debug("Background frame not sent: %s", err)
-
-    # -- clock --------------------------------------------------------------------------------
-
-    def _maybe_sync_clock(self, status: MatStatus) -> None:
+    def _clock_is_due(status: MatStatus) -> bool:
         now = dt_util.now()
-        if not protocol.clock_needs_sync(status.clock_hour, status.clock_minute, now):
-            return
-        stamp = monotonic()
-        if self._last_clock_sync is not None and stamp - self._last_clock_sync < CLOCK_SYNC_MIN_INTERVAL:
-            return
-        self._last_clock_sync = stamp
-        _LOGGER.debug("Mat clock %02d:%02d differs from local time; syncing", status.clock_hour, status.clock_minute)
-        self._spawn(self._async_publish_quietly(protocol.build_clock(now.hour, now.minute)), "clock sync")
+        return protocol.clock_is_wrong(status, now) and not protocol.clock_jumps_schedule(status, now)
+
+    async def _async_set_clock(self) -> None:
+        self._last_clock_sync = monotonic()
+        await self._async_publish(self._clock_frame())
+
+    @staticmethod
+    def _clock_frame() -> bytes:
+        return protocol.build_clock(*protocol.clock_to_send(dt_util.now()))
 
     # -- sending ------------------------------------------------------------------------------
 
-    async def _async_publish(self, frame: bytes, qos: int = 1, topic: str | None = None) -> None:
+    async def _async_publish(
+        self, frame: bytes, qos: int = 1, topic: str | None = None, wanted: Callable[[], bool] = lambda: True
+    ) -> None:
         async with self._lock:
-            wait = COMMAND_GAP - (monotonic() - self._last_send)
-            if wait > 0:
-                await asyncio.sleep(wait)
+            pause = COMMAND_GAP - (monotonic() - self._last_send)
+            if pause > 0:
+                await asyncio.sleep(pause)
+            if not wanted():
+                raise _Replaced
             _LOGGER.debug("TX %s", frame.hex().upper())
             if not self.connected or not self.broker.publish(self.link, frame, qos, topic):
                 raise HomeAssistantError(translation_domain=DOMAIN, translation_key="not_connected")
             self._last_send = monotonic()
-            self.frames_sent += 1
+
+    async def _async_ask(self) -> None:
+        """Ask for a status frame. Without a connection there is nobody to ask, which is fine."""
+        try:
+            await self._async_publish(protocol.build_query())
+        except HomeAssistantError:
+            pass
 
     async def async_send_raw(self, payload: bytes, qos: int, topic: str | None = None) -> None:
-        """Advanced: send any payload to the mat's command topic or `topic` (no optimistic state, no checks)."""
+        """Advanced: send any payload to the mat's command topic or `topic`, without checks."""
         await self._async_publish(payload, qos, topic)
 
-    async def async_query(self) -> None:
-        """Ask the mat for a status frame (`55AA070000CC`)."""
+    async def async_refresh(self) -> None:
+        """The Refresh button: a fresh status, and no more waiting between attempts to get the controls working."""
+        self.controls.hurry()
         await self._async_publish(protocol.build_query())
 
-    async def _async_command(
-        self,
-        frame_factory: Callable[[], bytes],
-        optimistic: Callable[[MatStatus], MatStatus] | None,
-        expect: Callable[[MatStatus], bool] | None = None,
+    async def _async_change(
+        self, key: str, steps: Sequence[_Step], apply: Callable[[MatStatus], MatStatus]
     ) -> None:
+        """Make the mat do something, and return when it reports that it did.
+
+        A frame is sent at most twice, within `COMMAND_TIMEOUT` of the user's action, and never after a newer change of
+        the same thing.
+        """
+        if self.status is None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="not_connected")
+        change = _Change(apply)
+        if (older := self._changes.pop(key, None)) is not None:
+            older.wake.set()
+        self._changes[key] = change
+        self.counts["commands"] += 1
+        self._notify()
         try:
-            frame = frame_factory()
-        except ValueError as err:
-            raise ServiceValidationError(str(err)) from err
-        await self._async_publish(frame)
-        self._clear_pending_expect()
-        if expect is not None:
-            self._pending_expect = expect
-            self._pending_sent_at = monotonic()
-            self._pending_unconfirmed = 0
-            self._pending_check_armed = self.commands_ready
-        if optimistic is not None and (base := self.state) is not None:
-            prev = self._optimistic_apply
-            self._optimistic_apply = optimistic if prev is None else (lambda s, p=prev, o=optimistic: o(p(s)))
-            self._optimistic = optimistic(base)
-            self._cancel(self._cancel_expire)
-            self._cancel_expire = async_call_later(self.hass, OPTIMISTIC_WINDOW, self._expire_optimistic)
-            self._notify()
-        self._cancel(self._cancel_check)
-        self._cancel_check = async_call_later(
-            self.hass, QUERY_AFTER_COMMAND, partial(self._check_status, self._status_seq)
-        )
+            async with asyncio.timeout(COMMAND_TIMEOUT):
+                for attempt in range(COMMAND_TRIES):
+                    if attempt:
+                        self.counts["second_tries"] += 1
+                        self.note(f"no answer to {key}, trying again")
+                        self.controls.doubt()
+                    if await self._async_steps(key, change, steps):
+                        return
+        except _Replaced:
+            return
+        except TimeoutError:
+            pass
+        finally:
+            if self._changes.get(key) is change:
+                del self._changes[key]
+                self._notify()
+                self._upkeep()
+        self.counts["failed"] += 1
+        self.note(f"{key} failed")
+        reason = "not_connected" if not self.talking else "not_confirmed" if self.controls.ready else "controls_not_ready"
+        raise HomeAssistantError(translation_domain=DOMAIN, translation_key=reason)
 
-    def _require_status(self) -> MatStatus:
-        if (status := self.state) is None:
-            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="status_unknown")
-        return status
+    async def _async_steps(self, key: str, change: _Change, steps: Sequence[_Step]) -> bool:
+        """Send the steps one after the other. False when the mat did not confirm one of them."""
 
-    async def async_set_target(self, celsius: int) -> None:
-        await self._async_command(
-            lambda: protocol.build_set_temperature(celsius),
-            lambda s: replace(s, target_c=celsius),
-            lambda s: s.target_c == celsius,
-        )
+        async def until(condition: Callable[[], bool]) -> None:
+            while self._changes.get(key) is change:
+                if condition():
+                    return
+                change.wake.clear()
+                await change.wake.wait()
+            raise _Replaced
+
+        for step in steps:
+            await until(lambda: self.talking and self.controls.ready)
+            if self.status is not None and not step.needed(self.status):
+                continue
+            change.done, change.confirmed = step.done, False
+            try:
+                await self._async_publish(step.frame(), wanted=lambda: self._changes.get(key) is change)
+            except HomeAssistantError:
+                return False
+            for number, wait in enumerate(CONFIRM_WAITS):
+                if number:
+                    await self._async_ask()
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(wait):
+                        await until(lambda: change.confirmed)
+                if change.confirmed:
+                    break
+            else:
+                return False
+        return True
+
+    # -- commands -----------------------------------------------------------------------------
+
+    _START = _Step(lambda: protocol.build_power(True), lambda s: s.running, needed=lambda s: not s.running)
 
     async def async_set_running(self, on: bool) -> None:
-        await self._async_command(
-            lambda: protocol.build_power(on),
-            lambda s: replace(s, running=on),
-            lambda s: s.running is on,
-        )
+        def apply(status: MatStatus) -> MatStatus:
+            if on:
+                return replace(status, running=True)
+            target = self._normal_target(status) if status.fast_heat or status.sleep_mode else status.target_c
+            return replace(status, running=False, fast_heat=False, sleep_mode=False, target_c=target)
+
+        await self._async_change("run", [_Step(lambda: protocol.build_power(on), lambda s: s.running is on)], apply)
 
     async def async_set_fast_heat(self, on: bool) -> None:
-        await self._async_command(
-            lambda: protocol.build_fast_heat(on),
-            lambda s: replace(s, fast_heat=on),
-            lambda s: s.fast_heat is on,
-        )
+        """On starts the mat if it is off: a mat that is off would only take over the 55 degrees, for its next run."""
+        if on:
+            await self._async_change(
+                "run",
+                [self._START, _Step(lambda: protocol.build_fast_heat(True), lambda s: s.fast_heat)],
+                lambda s: replace(s, running=True, fast_heat=True, sleep_mode=False, target_c=FAST_HEAT_C),
+            )
+        elif self.view is not None and self.view.fast_heat:
+            await self._async_change(
+                "run",
+                [
+                    _Step(lambda: protocol.build_fast_heat(False), lambda s: not s.fast_heat),
+                    _Step(
+                        lambda: protocol.build_set_temperature(self.memory.data.target),
+                        lambda s: s.target_c == self.memory.data.target,
+                        needed=lambda s: self._normal_target(s) < s.target_c,
+                    ),
+                ],
+                lambda s: replace(s, fast_heat=False, target_c=self._normal_target(s)),
+            )
 
     async def async_set_sleep_mode(self, on: bool) -> None:
-        await self._async_command(
-            lambda: protocol.build_sleep_mode(on),
-            lambda s: replace(s, sleep_mode=on),
-            lambda s: s.sleep_mode is on,
-        )
+        """On starts the mat if it is off. Off lets the mat put its own target and timer back."""
+        if on:
+            await self._async_change(
+                "run",
+                [self._START, _Step(lambda: protocol.build_sleep_mode(True), lambda s: s.sleep_mode)],
+                lambda s: replace(s, running=True, sleep_mode=True, fast_heat=False, target_c=s.sleep_stages[0]),
+            )
+        elif self.view is not None and self.view.sleep_mode:
+            await self._async_change(
+                "run",
+                [_Step(lambda: protocol.build_sleep_mode(False), lambda s: not s.sleep_mode)],
+                lambda s: replace(s, sleep_mode=False, target_c=self._normal_target(s)),
+            )
 
-    async def async_set_fahrenheit(self, fahrenheit: bool) -> None:
-        await self._async_command(
-            lambda: protocol.build_unit(fahrenheit),
-            lambda s: replace(s, fahrenheit=fahrenheit),
-            lambda s: s.fahrenheit is fahrenheit,
+    @property
+    def after_fast_heat(self) -> int | None:
+        """The target Fast heat ends with, now or when switched on."""
+        target = self.memory.data.target
+        return None if target is None else min(target, AFTER_FAST_HEAT_C)
+
+    def _normal_target(self, status: MatStatus) -> int:
+        """The target to go back to after Fast heat or Sleep; after Fast heat never a higher one than the mat's own."""
+        target = self.memory.data.target
+        if target is None:
+            return status.target_c
+        return min(target, AFTER_FAST_HEAT_C) if status.fast_heat or self.memory.data.fast else target
+
+    async def async_set_target(self, celsius: int) -> None:
+        """Also while off, for the next run. During Fast heat or Sleep the mat leaves that mode by itself."""
+        frame = self._checked(protocol.build_set_temperature, celsius)
+        self.memory.data.target = celsius
+        await self._async_change(
+            "target",
+            [_Step(lambda: frame, lambda s: s.target_c == celsius)],
+            lambda s: replace(s, target_c=celsius, fast_heat=False, sleep_mode=False),
         )
 
     async def async_set_timer(self, hours: int) -> None:
-        await self._async_command(
-            lambda: protocol.build_timer(hours),
+        frame = self._checked(protocol.build_timer, hours)
+        await self._async_change(
+            "timer",
+            [_Step(lambda: frame, lambda s: s.timer_hours_up == hours)],
             lambda s: replace(s, timer_hours=hours, timer_minutes=0),
-            lambda s: s.timer_hours == hours or (s.timer_hours == hours - 1 and s.timer_minutes == 59),
+        )
+
+    async def async_set_fahrenheit(self, fahrenheit: bool) -> None:
+        self.memory.data.fahrenheit = fahrenheit
+        await self._async_change(
+            "unit",
+            [_Step(lambda: protocol.build_unit(fahrenheit), lambda s: s.fahrenheit is fahrenheit)],
+            lambda s: replace(s, fahrenheit=fahrenheit),
         )
 
     async def async_set_schedule(
@@ -514,36 +678,68 @@ class CatMatDevice:
         daily: bool | None = None,
         enabled: bool | None = None,
     ) -> None:
-        """Change one or more schedule fields; the others are re-sent as the mat reports them."""
-        base = self._require_status()
-        fields = {
-            "schedule_start_hour": base.schedule_start_hour if start is None else start.hour,
-            "schedule_start_minute": base.schedule_start_minute if start is None else start.minute,
-            "schedule_duration_hours": base.schedule_duration_hours if duration_hours is None else duration_hours,
-            "schedule_duration_minutes": base.schedule_duration_minutes if duration_hours is None else 0,
-            "schedule_daily": base.schedule_daily if daily is None else daily,
-            "schedule_enabled": base.schedule_enabled if enabled is None else enabled,
-        }
-        await self._async_command(
-            lambda: protocol.build_schedule(
-                fields["schedule_start_hour"],
-                fields["schedule_start_minute"],
-                fields["schedule_duration_hours"],
-                fields["schedule_duration_minutes"],
-                fields["schedule_daily"],
-                fields["schedule_enabled"],
+        """Change one or more fields. The mat takes them all in one frame, so the others go along as they are."""
+        base = self._require_view()
+        hour, minute, hours, minutes, repeats, on = (
+            base.schedule if not base.schedule_blank else self.memory.data.schedule or (0, 0, 0, 0, False, False)
+        )
+        if not hours and not minutes:
+            hours = DEFAULT_SCHEDULE_HOURS
+        if start is not None:
+            hour, minute = start.hour, start.minute
+        if duration_hours is not None:
+            hours, minutes = duration_hours, 0
+        schedule = (
+            hour,
+            minute,
+            hours,
+            minutes,
+            repeats if daily is None else daily,
+            on if enabled is None else enabled,
+        )
+        self.memory.data.schedule = schedule
+        await self._async_send_schedule(schedule)
+
+    async def _async_send_schedule(self, schedule: Schedule) -> None:
+        """With a wrong clock the mat would start at the wrong time, even right away, so the clock goes first."""
+        frame = self._checked(protocol.build_schedule, *schedule)
+        await self._async_change(
+            "schedule",
+            [
+                _Step(self._clock_frame, lambda s: not self._clock_is_due(s), needed=self._clock_is_due),
+                _Step(lambda: frame, lambda s: s.schedule == schedule),
+            ],
+            lambda s: replace(
+                s,
+                schedule_start_hour=schedule[0],
+                schedule_start_minute=schedule[1],
+                schedule_duration_hours=schedule[2],
+                schedule_duration_minutes=schedule[3],
+                schedule_daily=schedule[4],
+                schedule_enabled=schedule[5],
             ),
-            lambda s: replace(s, **fields),
-            lambda s: all(getattr(s, k) == v for k, v in fields.items()),
         )
 
     async def async_set_sleep_stage(self, index: int, celsius: int) -> None:
-        """Set stage `index` (0..3); the other three are re-sent as the mat reports them."""
-        stages = list(self._require_status().sleep_stages)
+        """Set stage `index` (0..3); the mat takes all four in one frame."""
+        stages = list(self._require_view().sleep_stages)
         stages[index] = celsius
+        frame = self._checked(protocol.build_sleep_stages, stages)
         expected = tuple(stages)
-        await self._async_command(
-            lambda: protocol.build_sleep_stages(stages),
+        await self._async_change(
+            "stages",
+            [_Step(lambda: frame, lambda s: s.sleep_stages == expected)],
             lambda s: replace(s, sleep_stages=expected),
-            lambda s: s.sleep_stages == expected,
         )
+
+    def _require_view(self) -> MatStatus:
+        if self.view is None:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="not_connected")
+        return self.view
+
+    @staticmethod
+    def _checked(build: Callable[..., bytes], *args: object) -> bytes:
+        try:
+            return build(*args)
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from err

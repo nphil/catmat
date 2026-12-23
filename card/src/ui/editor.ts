@@ -1,5 +1,17 @@
 import { LitElement, css, html, nothing } from "lit";
-import type { CatmatConfig, HomeAssistant } from "./types.ts";
+import type { Hass } from "../core/hass.ts";
+
+export interface CatmatConfig {
+  type: string;
+  /** The bed's climate entity; every other entity is found from its device. */
+  entity: string;
+  /** Replaces the device name in the card's title. */
+  name?: string;
+  /** Optional own picture, a local webp data URI made by the editor. */
+  image?: string;
+  /** How the picture sits in its frame: the whole picture (contain, default) or filling it (cover). */
+  image_fit?: "contain" | "cover";
+}
 
 const MAX_SIDE = 512;
 const MAX_BYTES = 80 * 1024;
@@ -75,7 +87,7 @@ async function prepareImage(file: File): Promise<string> {
   throw new Error("Could not make that picture small enough. Try a simpler one.");
 }
 
-/** The card's settings dialog: pick the mat, rename it, and optionally use your own picture. */
+/** The card's settings dialog: pick the bed, rename it, and optionally use your own picture. */
 export class CatmatCardEditor extends LitElement {
   static properties = {
     hass: { attribute: false },
@@ -83,7 +95,7 @@ export class CatmatCardEditor extends LitElement {
     _busy: { state: true },
     _error: { state: true },
   };
-  declare hass: HomeAssistant;
+  declare hass: Hass;
   declare _config: CatmatConfig | undefined;
   declare _busy: boolean;
   declare _error: string;
@@ -138,7 +150,7 @@ export class CatmatCardEditor extends LitElement {
     { name: "name", selector: { text: {} } },
   ];
 
-  private _label = (field: { name: string }): string => (field.name === "entity" ? "Mat" : "Name");
+  private _label = (field: { name: string }): string => (field.name === "entity" ? "Bed" : "Name");
 
   private _emit(config: CatmatConfig): void {
     this._config = config;
@@ -188,15 +200,15 @@ export class CatmatCardEditor extends LitElement {
     const fit = this._config.image_fit === "cover" ? "cover" : "contain";
     return html`
       <ha-form .hass=${this.hass} .data=${this._config} .schema=${this._schema} .computeLabel=${this._label} @value-changed=${this._changed}></ha-form>
-      <section class="photo" aria-label="Custom mat picture">
-        <div class="head">Custom picture</div>
+      <section class="photo" aria-label="Own picture of the bed">
+        <div class="head">Own picture</div>
         <div class="row">
-          ${image ? html`<div class="preview"><img src=${image} alt="Preview of your mat picture" style="object-fit:${fit}" /></div>` : nothing}
+          ${image ? html`<div class="preview"><img src=${image} alt="Preview of your bed picture" style="object-fit:${fit}" /></div>` : nothing}
           <div class="actions">
             <button type="button" class="primary" ?disabled=${this._busy} @click=${this._openPicker}>${this._busy ? "Preparing…" : image ? "Change picture" : "Choose picture"}</button>
             ${image ? html`<button type="button" ?disabled=${this._busy} @click=${this._remove}>Remove</button>` : nothing}
           </div>
-          <input type="file" accept="image/*" aria-label="Choose a mat picture" @change=${this._pick} />
+          <input type="file" accept="image/*" aria-label="Choose a picture of the bed" @change=${this._pick} />
         </div>
         ${image
           ? html`<fieldset>

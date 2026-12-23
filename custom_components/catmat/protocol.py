@@ -7,7 +7,7 @@ Sources: docs/wifi-cloud.md section 2.4/2.5/2.7 (MQTT frames) and section 1.2 (A
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 import re
 
 from .const import (
@@ -22,6 +22,13 @@ from .const import (
 
 STATUS_LENGTH = 24
 STATUS_PREFIX = bytes((0xAA, 0x55, 0x01))
+
+# What the mat does with the target by itself: Fast heat sets the first value, ending it leaves the second.
+FAST_HEAT_C = 55
+AFTER_FAST_HEAT_C = 50
+
+# Start hour and minute, duration hours and minutes, daily, enabled: the fields of the schedule frame, in its order.
+type Schedule = tuple[int, int, int, int, bool, bool]
 
 # --------------------------------------------------------------------------------------------
 # Control frames (app -> mat). Every frame is `55 AA <opcode> <args...> CC`; no checksum.
@@ -142,10 +149,40 @@ class MatStatus:
     schedule_enabled: bool
 
     @property
-    def timer_remaining_minutes(self) -> int | None:
-        """Timer reported by the mat in minutes, or None when it reports 00:00."""
-        total = self.timer_hours * 60 + self.timer_minutes
-        return total or None
+    def reading_c(self) -> int | None:
+        """The measured temperature, when it is one: the mat keeps its last value while off and shows 0 before the first."""
+        return self.measured_c if self.running and self.measured_c else None
+
+    @property
+    def timer_plausible(self) -> bool:
+        """False for the 255:59 the mat reports for one frame when a run ends (its countdown underflows)."""
+        return self.timer_hours <= 23 and self.timer_minutes <= 59
+
+    @property
+    def timer_total(self) -> int:
+        """The timer in minutes. Counts down during a run; while off it is the length of the next manual run."""
+        return self.timer_hours * 60 + self.timer_minutes
+
+    @property
+    def timer_hours_up(self) -> int:
+        """Whole hours, rounded up: a timer set to 7 h reads 6:59 at once and must still show 7."""
+        return -(-self.timer_total // 60)
+
+    @property
+    def schedule(self) -> Schedule:
+        return (
+            self.schedule_start_hour,
+            self.schedule_start_minute,
+            self.schedule_duration_hours,
+            self.schedule_duration_minutes,
+            self.schedule_daily,
+            self.schedule_enabled,
+        )
+
+    @property
+    def schedule_blank(self) -> bool:
+        """No length: never set, or wiped by a power cut. Nobody can set a schedule of zero hours."""
+        return not self.schedule_duration_hours and not self.schedule_duration_minutes
 
     @property
     def schedule_start(self) -> time | None:
@@ -194,16 +231,40 @@ def parse_status(payload: bytes) -> MatStatus | None:
 
 
 def clock_offset_seconds(mat_hour: int, mat_minute: int, now: datetime) -> int:
-    """How far `now` is ahead of the mat's clock, in seconds, wrapped at 12 h into (-6 h, +6 h]."""
+    """How far `now` is ahead of the mat's 24-hour clock, in seconds, in (-12 h, +12 h].
+
+    The vendor app compares modulo 12 h, so it leaves a mat that is exactly 12 h off alone.
+    """
     mat = mat_hour * 3600 + mat_minute * 60
     local = now.hour * 3600 + now.minute * 60 + now.second
-    diff = (local - mat) % 43200
-    return diff - 43200 if diff > 21600 else diff
+    diff = (local - mat) % 86400
+    return diff - 86400 if diff > 43200 else diff
 
 
-def clock_needs_sync(mat_hour: int, mat_minute: int, now: datetime) -> bool:
-    """The vendor app's rule: re-sync when the clocks differ by more than 120 s."""
-    return abs(clock_offset_seconds(mat_hour, mat_minute, now)) > CLOCK_SYNC_TOLERANCE
+def clock_is_wrong(status: MatStatus, now: datetime) -> bool:
+    return abs(clock_offset_seconds(status.clock_hour, status.clock_minute, now)) > CLOCK_SYNC_TOLERANCE
+
+
+def clock_to_send(now: datetime) -> tuple[int, int]:
+    """Hour and minute for the clock frame. The mat starts the minute at zero seconds, so take the nearest one."""
+    nearest = now + timedelta(seconds=30)
+    return nearest.hour, nearest.minute
+
+
+def clock_jumps_schedule(status: MatStatus, now: datetime) -> bool:
+    """True when a small correction would step over the scheduled start.
+
+    The mat starts when its clock shows the start minute. Skipping that minute skips the night, and going back over it
+    starts a second time. A few minutes later the same correction is harmless. A clock that is far off is set at once.
+    """
+    offset = clock_offset_seconds(status.clock_hour, status.clock_minute, now)
+    if not status.schedule_enabled or abs(offset) > 600:
+        return False
+    hour, minute = clock_to_send(now)
+    mat = status.clock_hour * 60 + status.clock_minute
+    start = status.schedule_start_hour * 60 + status.schedule_start_minute
+    first, last = (mat, hour * 60 + minute) if offset > 0 else (hour * 60 + minute, mat)
+    return (start - first) % 1440 <= (last - first) % 1440
 
 
 # --------------------------------------------------------------------------------------------
@@ -233,8 +294,7 @@ class MatIdentity:
 def identity_for_mac(mac: str, ble_name: str) -> MatIdentity:
     """Topics follow the vendor app's shape, `device/<BLE name><mac with colons>/command|status`.
 
-    The shape matches what the mat's firmware was built for. What actually gates commands is arming over
-    Bluetooth after each reconnect (see `CatMatDevice.async_arm`); any topic works once armed.
+    Any topic works. What gates commands is the subscription over Bluetooth after each connect (controls.py).
     """
     colon_mac = ":".join(mac[i : i + 2] for i in range(0, 12, 2))
     return MatIdentity(
@@ -296,6 +356,19 @@ def at_mqtt_pubset(topic: str) -> bytes:
     return _line(f"AT+MQTTPUBSET=0,{at_quote(topic)},1,0")
 
 
+# Seconds between two tries to rejoin Wi-Fi, for ever. The mat ships with 60, so every drop cost over a minute.
+AT_WIFI_RETRY = "AT+CWRECONNCFG=5,0"
+AT_VERSION = "AT+GMR"
+
+_BIN_VERSION = re.compile(r"Bin version:(\S+)")
+
+
+def radio_version(reply: str) -> str | None:
+    """`1.0.2(esp32c2)` from the reply to `AT+GMR`."""
+    match = _BIN_VERSION.search(reply)
+    return match.group(1) if match else None
+
+
 @dataclass(frozen=True, slots=True)
 class AtVerdict:
     """Result of looking at the text received so far for one AT step."""
@@ -311,7 +384,7 @@ _FAIL = AtVerdict(True, False)
 _MAC_REPLY = re.compile(r'\+CIPSTAMAC:"([^"]+)"')
 
 
-def _has_ok_line(text: str) -> bool:
+def has_ok_line(text: str) -> bool:
     return any(line.strip() == "OK" for line in text.splitlines())
 
 
@@ -333,7 +406,7 @@ def eval_ok(text: str) -> AtVerdict:
     """Steps that just answer `OK` (MQTT user config, publish topic)."""
     if "ERROR" in text:
         return _FAIL
-    return AtVerdict(True, True) if _has_ok_line(text) else PENDING
+    return AtVerdict(True, True) if has_ok_line(text) else PENDING
 
 
 def eval_mqtt_connect(text: str) -> AtVerdict:
@@ -347,7 +420,7 @@ def eval_subscribe(text: str, topic: str) -> AtVerdict:
         return _FAIL
     if "ALREADY SUBSCRIBE" in text:
         return AtVerdict(True, True)
-    for match in re.finditer(r'\+MQTTAUTOSUB:OK,"([^"]+)",\d+', text):
+    for match in re.finditer(r'\+MQTT(?:AUTO)?SUB:OK,"([^"]+)",\d+', text):
         if match.group(1) == topic:
             return AtVerdict(True, True)
     return PENDING

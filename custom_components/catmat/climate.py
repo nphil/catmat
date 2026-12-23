@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from homeassistant.components.climate import (
@@ -54,16 +55,16 @@ class CatMatClimate(CatMatEntity, ClimateEntity):
 
     @property
     def hvac_action(self) -> HVACAction | None:
-        # The mat reports no separate "element energised" bit; infer heating vs holding from measured vs target.
+        """Heating while warming up to the target, idle while holding it."""
         if (status := self.status) is None:
             return None
         if not status.running:
             return HVACAction.OFF
-        return HVACAction.HEATING if status.measured_c < status.target_c else HVACAction.IDLE
+        return HVACAction.HEATING if self._device.warming else HVACAction.IDLE
 
     @property
     def native_current_temperature(self) -> float | None:
-        return None if (status := self.status) is None else status.measured_c
+        return self._device.temperature
 
     @property
     def native_target_temperature(self) -> float | None:
@@ -79,7 +80,9 @@ class CatMatClimate(CatMatEntity, ClimateEntity):
         await self._device.async_set_running(False)
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
+        changes = []
         if (temperature := kwargs.get(ATTR_TEMPERATURE)) is not None:
-            await self._device.async_set_target(min(MAX_TEMP_C, max(MIN_TEMP_C, round(temperature))))
+            changes.append(self._device.async_set_target(min(MAX_TEMP_C, max(MIN_TEMP_C, round(temperature)))))
         if (mode := kwargs.get(ATTR_HVAC_MODE)) is not None:
-            await self.async_set_hvac_mode(HVACMode(mode))
+            changes.append(self.async_set_hvac_mode(HVACMode(mode)))
+        await asyncio.gather(*changes)

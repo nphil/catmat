@@ -23,9 +23,14 @@ async def test_every_entity_has_a_name_and_an_icon(hass, entry) -> None:
         assert "default" in icons[reg.domain][reg.translation_key], reg.entity_id
 
 
-def test_select_options_are_translated() -> None:
-    from custom_components.catmat.const import DISPLAY_UNIT_OPTIONS, SCHEDULE_REPEAT_OPTIONS
+def _entity_keys() -> set[str]:
+    return {key for platform in STRINGS["entity"].values() for key in platform}
 
+
+def test_every_option_is_translated() -> None:
+    from custom_components.catmat.const import DISPLAY_UNIT_OPTIONS, SCHEDULE_REPEAT_OPTIONS, Connection
+
+    assert set(STRINGS["entity"]["sensor"]["connection"]["state"]) == set(Connection)
     select = STRINGS["entity"]["select"]
     assert set(select["schedule_repeat"]["state"]) == set(SCHEDULE_REPEAT_OPTIONS)
     assert set(select["display_unit"]["state"]) == set(DISPLAY_UNIT_OPTIONS)
@@ -41,8 +46,9 @@ def test_every_error_and_exception_key_in_the_code_has_text() -> None:
 
     code = "".join(p.read_text() for p in PACKAGE.glob("*.py"))
     keys = set(re.findall(r'translation_key="(\w+)"', code))
-    assert {"not_connected", "status_unknown", "port_mismatch", "port_in_use"} <= keys
-    for key in ("not_connected", "status_unknown", "port_mismatch", "port_in_use"):
-        assert key in STRINGS["exceptions"]
+    keys |= {"not_confirmed", "controls_not_ready"}  # chosen at run time, in `CatMatDevice._async_change`
+    issues = {"not_subscribed", "commands_not_armed"}
+    assert set(STRINGS["exceptions"]) == {key for key in keys if key not in _entity_keys()} - issues
+    assert set(STRINGS["issues"]) == issues
     for reason in ("already_configured", "no_devices_found", "reconfigure_successful"):
         assert reason in STRINGS["config"]["abort"]

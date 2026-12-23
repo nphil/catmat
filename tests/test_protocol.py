@@ -105,7 +105,9 @@ def test_status_frame_hand_made() -> None:
         schedule_enabled=True,
     )
     assert (status.clock_hour, status.clock_minute) == (10, 30)
-    assert status.timer_remaining_minutes == 150
+    assert (status.timer_total, status.timer_hours_up) == (150, 3)
+    assert status.schedule == (22, 0, 8, 0, True, True)
+    assert not status.schedule_blank
     assert status.schedule_start.hour == 22
 
 
@@ -120,7 +122,7 @@ def test_status_flags_decode_independently() -> None:
     data[22] = 0
     status = p.parse_status(bytes(data))
     assert (status.running, status.fahrenheit, status.fast_heat, status.sleep_mode) == (False, True, False, True)
-    assert status.timer_remaining_minutes is None
+    assert (status.timer_total, status.timer_hours_up) == (0, 0)
     assert (status.schedule_daily, status.schedule_enabled) == (False, False)
 
 
@@ -142,21 +144,73 @@ def test_clock_is_not_part_of_status_equality() -> None:
 
 
 @pytest.mark.parametrize(
-    ("mat", "now", "offset", "needs_sync"),
+    ("mat", "now", "offset", "wrong"),
     [
         ((10, 30), datetime(2026, 1, 1, 10, 30, 45), 45, False),
         ((10, 30), datetime(2026, 1, 1, 10, 32, 0), 120, False),  # exactly 120 s is tolerated
         ((10, 30), datetime(2026, 1, 1, 10, 32, 1), 121, True),
         ((10, 30), datetime(2026, 1, 1, 10, 25, 0), -300, True),
         ((23, 59), datetime(2026, 1, 2, 0, 1, 0), 120, False),  # across midnight
-        ((11, 59), datetime(2026, 1, 1, 0, 1, 0), 120, False),  # wraps at 12 h like the app
-        ((1, 0), datetime(2026, 1, 1, 13, 0, 0), 0, False),  # 12 h apart is invisible to the app's rule
+        ((1, 0), datetime(2026, 1, 1, 13, 0, 0), 12 * 3600, True),  # the vendor app takes this one for right
         ((10, 0), datetime(2026, 1, 1, 14, 0, 0), 4 * 3600, True),
     ],
 )
-def test_clock_offset(mat, now, offset, needs_sync) -> None:
+def test_clock_offset(mat, now, offset, wrong) -> None:
     assert p.clock_offset_seconds(*mat, now) == offset
-    assert p.clock_needs_sync(*mat, now) is needs_sync
+    assert p.clock_is_wrong(_status(clock=mat), now) is wrong
+
+
+def _status(*, clock=(10, 30), start=(22, 0), enabled=True) -> p.MatStatus:
+    data = bytearray.fromhex(STATUS_HEX)
+    data[11:13] = bytes(clock)
+    data[17:19] = bytes(start)
+    data[22] = enabled
+    return p.parse_status(bytes(data))
+
+
+@pytest.mark.parametrize(
+    ("clock", "now", "jumps"),
+    [
+        ((21, 56), datetime(2026, 1, 1, 22, 1), True),  # forward over 22:00: the night would not start
+        ((21, 56), datetime(2026, 1, 1, 22, 0), True),  # right onto it: may be in the past already
+        ((21, 50), datetime(2026, 1, 1, 21, 55), False),  # both before
+        ((22, 1), datetime(2026, 1, 1, 22, 6), False),  # both after
+        ((22, 4), datetime(2026, 1, 1, 21, 59), True),  # back over it: the night would start twice
+        ((9, 0), datetime(2026, 1, 1, 22, 1), False),  # hopelessly wrong: set it now
+    ],
+)
+def test_a_clock_correction_must_not_step_over_the_start(clock, now, jumps) -> None:
+    assert p.clock_jumps_schedule(_status(clock=clock), now) is jumps
+    assert p.clock_jumps_schedule(_status(clock=clock, enabled=False), now) is False
+
+
+def test_a_start_at_midnight_is_guarded_too() -> None:
+    before_midnight = _status(clock=(23, 57), start=(0, 0))
+    assert p.clock_jumps_schedule(before_midnight, datetime(2026, 1, 2, 0, 2)) is True
+
+
+def test_the_clock_is_set_to_the_nearest_minute() -> None:
+    assert p.clock_to_send(datetime(2026, 1, 1, 10, 30, 29)) == (10, 30)
+    assert p.clock_to_send(datetime(2026, 1, 1, 23, 59, 31)) == (0, 0)
+
+
+def test_readings_and_timers_that_mean_nothing() -> None:
+    data = bytearray.fromhex(STATUS_HEX)
+    assert p.parse_status(bytes(data)).reading_c == 25
+    data[5] = 0  # has not measured since it got power
+    assert p.parse_status(bytes(data)).reading_c is None
+    data[5], data[3] = 25, 0  # off: the reading of the last run
+    assert p.parse_status(bytes(data)).reading_c is None
+    data[9:11] = bytes((255, 59))  # the first report after a run
+    assert p.parse_status(bytes(data)).timer_plausible is False
+    data[17:23] = bytes(6)  # what a power cut leaves of the schedule
+    assert p.parse_status(bytes(data)).schedule_blank
+
+
+def test_module_version() -> None:
+    reply = "AT version:2.2.0.0(c6fa6bf - ESP32C2)\r\nBin version:1.0.2(esp32c2)\r\n\r\nOK\r\n"
+    assert p.radio_version(reply) == "1.0.2(esp32c2)"
+    assert p.radio_version("ERROR") is None
 
 
 def test_identity_and_mac() -> None:

@@ -1,46 +1,93 @@
-/** Simulated mat. Query: theme, state, w, unit (°F|°C), editor=1, text=2 (double text). */
-import "./ha-standins.ts";
+// The card's test page: the pretend bed of mat.ts in each situation the card has to show.
+// Extra URL parameters: refuse=1 (the bed says no), slow=<ms> (the bed answers late), picture=1 (own picture).
+import { mountHarness, type FakeHass } from "lucent-ha/harness";
 import "../src/main.ts";
-import { applyTheme, installHaDefaults, isThemeName } from "./ha-theme.ts";
-import { makeMock, type Scenario } from "./mock-hass.ts";
-import type { CatmatCard } from "../src/catmat-card.ts";
-import type { CatmatCardEditor } from "../src/catmat-editor.ts";
+import { ID, apply, bed, dayRows, registry, states, type Bed } from "./mat.ts";
 
-const q = new URLSearchParams(location.search);
-const theme = isThemeName(q.get("theme")) ? (q.get("theme") as Parameters<typeof applyTheme>[0]) : "flat-light";
-installHaDefaults();
-const applied = applyTheme(theme);
-if (q.get("text") === "2") document.documentElement.style.fontSize = "32px"; // rem doubles; the toolkit's px type tokens are doubled below
+const HOUR = 3_600_000;
+const clock = (at: number): string => new Date(at).toTimeString().slice(0, 5);
 
-const mock = makeMock((q.get("state") ?? "heat") as Scenario, applied.dark, q.get("unit") === "°C" ? "°C" : "°F");
-const stage = document.getElementById("stage")!;
-const width = Number(q.get("w") ?? 390);
-stage.style.width = `${width}px`;
-stage.style.maxWidth = "100%";
+let spec: Bed;
+/** Runs once the card has seen the first state, for what it can only learn by watching. */
+let then: (() => void) | undefined;
+let pretend: FakeHass;
 
-const card = document.createElement("catmat-card") as CatmatCard;
-card.setConfig({ type: "custom:catmat-card", entity: "climate.heated_bed" });
-card.hass = mock.hass;
-mock.onChange = (hass) => (card.hass = hass);
-stage.append(card);
-
-if (q.has("editor")) {
-  const editor = document.createElement("catmat-card-editor") as CatmatCardEditor;
-  editor.hass = mock.hass;
-  editor.setConfig(card._config!);
-  editor.addEventListener("config-changed", (e) => card.setConfig((e as CustomEvent).detail.config));
-  stage.append(editor);
+function send(first = false): void {
+  for (const row of states(spec)) {
+    const old = pretend.states[row.id];
+    if (first) pretend.set(row.id, row.state, row.attributes, { changedAgo: row.ago });
+    else if (old?.state !== row.state || JSON.stringify(old.attributes) !== JSON.stringify(row.attributes)) pretend.set(row.id, row.state, row.attributes);
+  }
 }
 
-if (q.get("text") === "2") {
-  // "Text at 200%": an outer rule in the card's own scope beats the toolkit's :host token values.
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync("catmat-lu-root, catmat-lu-sheet { --lu-type-body: 32px; --lu-type-label: 28px; --lu-type-caption: 24px; --lu-type-title: 48px; }");
-  await card.updateComplete;
-  card.shadowRoot!.adoptedStyleSheets = [...card.shadowRoot!.adoptedStyleSheets, sheet];
-}
+const scene = (patch: () => Partial<Bed>, after?: () => void) => (hass: FakeHass): void => {
+  spec = bed(patch());
+  then = after;
+  pretend = hass;
+  hass.entities = registry(spec);
+  send(true);
+};
 
-const w = window as unknown as Record<string, unknown>;
-w.__card = card;
-w.__mock = mock;
-w.__ready = true;
+const on = (patch: Partial<Bed>): Partial<Bed> => ({ power: true, target: 38, measured: 38, remaining: 6.6 * 60, ...patch });
+/** Changes the pretend bed and tells the card, as a real state change would. */
+const change = (patch: Partial<Bed>): void => {
+  Object.assign(spec, patch);
+  send();
+};
+
+const { hass, card } = mountHarness({
+  scenarios: {
+    off: scene(() => ({})),
+    off_soon: scene(() => ({ start: clock(Date.now() + HOUR / 2) })),
+    no_schedule: scene(() => ({ schedule: false })),
+    starting: scene(() => on({ measured: null, heating: true })),
+    warming: scene(() => on({ measured: 29, heating: true })),
+    warm: scene(() => on({})),
+    cooling: scene(() => on({ target: 33, measured: 40 })),
+    fast: scene(() => on({ measured: 39 }), () => {
+      apply(spec, "switch", "turn_on", { entity_id: ID.fast });
+      change({ measured: 45 });
+    }),
+    fast_unknown: scene(() => on({ fast: true, target: 55, measured: 47, heating: true })),
+    sleep: scene(() => on({ sleep: true, target: 40, measured: 40, hours: 8, remaining: 450 })),
+    missed: scene(() => ({ start: clock(Date.now() - HOUR), cut: { at: Date.now() - 2 * HOUR, back: Date.now() - HOUR / 2, restored: true } })),
+    reconnecting: scene(() => on({ link: "reconnecting" })),
+    no_wifi: scene(() => ({ link: "no_wifi" })),
+    no_power: scene(() => ({ link: "no_power" })),
+    offline: scene(() => ({ link: "offline" })),
+    no_controls: scene(() => on({ measured: 36, link: "no_controls", cut: { at: Date.now() - 7 * HOUR, back: Date.now() - 5.5 * HOUR, restored: true } })),
+    enabling: scene(() => ({ link: "enabling" })),
+    old: scene(() => on({ old: true })),
+  },
+  create(fake, params) {
+    fake.serviceDelay = Number(params.get("slow") ?? 250);
+    fake.onService = (call) => {
+      if (params.get("refuse")) throw new Error("The bed did not take the command");
+      if (call.domain === "button") return;
+      apply(spec, call.domain, call.service, call.data);
+      send();
+    };
+    fake.onWS = (message) => {
+      if (message.type !== "history/history_during_period") throw new Error(`no answer for ${message.type}`);
+      return dayRows(spec, Date.now());
+    };
+    const element = document.createElement("catmat-card") as HTMLElement & { setConfig(config: object): void; updateComplete: Promise<unknown> };
+    let image: string | undefined;
+    if (params.get("picture")) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 400;
+      canvas.height = 260;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = "#8d949c";
+      context.beginPath();
+      context.ellipse(200, 130, 190, 120, 0, 0, 2 * Math.PI);
+      context.fill();
+      image = canvas.toDataURL("image/webp");
+    }
+    element.setConfig({ type: "custom:catmat-card", entity: ID.climate, ...(image ? { image } : {}) });
+    if (then) setTimeout(then);
+    return element;
+  },
+});
+
+Object.assign(window, { __catmat: { hass, card, change, apply: (domain: string, service: string, data: Record<string, unknown>) => { apply(spec, domain, service, data); send(); }, spec: () => spec } });

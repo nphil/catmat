@@ -124,6 +124,32 @@
     "sensor": {
       "timer_remaining": {
         "name": "Timer remaining"
+      },
+      "temperature": {
+        "name": "Temperature"
+      },
+      "connection": {
+        "name": "Connection",
+        "state": {
+          "online": "Online",
+          "enabling": "Getting the controls ready",
+          "no_controls": "Online, controls blocked",
+          "reconnecting": "Reconnecting",
+          "no_wifi": "Off Wi-Fi",
+          "no_power": "No power",
+          "offline": "Not connected"
+        }
+      },
+      "last_power_cut": {
+        "name": "Last power cut",
+        "state_attributes": {
+          "power_back": {
+            "name": "Power back"
+          },
+          "settings_restored": {
+            "name": "Settings put back"
+          }
+        }
       }
     },
     "switch": {
@@ -145,10 +171,13 @@
   },
   "exceptions": {
     "not_connected": {
-      "message": "The mat is not connected to Home Assistant."
+      "message": "The mat is not connected right now."
     },
-    "status_unknown": {
-      "message": "The mat has not reported its settings yet. Try again in a moment."
+    "not_confirmed": {
+      "message": "The mat did not confirm the change."
+    },
+    "controls_not_ready": {
+      "message": "The mat's controls do not work yet: Home Assistant could not reach it over Bluetooth."
     },
     "port_mismatch": {
       "message": "Another mat already uses port {port}. All mats share one listening port."
@@ -212,11 +241,11 @@
   "issues": {
     "not_subscribed": {
       "title": "{name} is not listening for commands",
-      "description": "The mat is online and reporting, but it is not subscribed to the topic Home Assistant sends commands on, so controls have no effect. Press Refresh on the mat (this subscribes it over Bluetooth); if that does not help, open Settings > Devices & services > CatMat and choose Reconfigure on this mat."
+      "description": "The mat is online and reporting, but it is not subscribed to the topic Home Assistant sends commands on, so controls have no effect. Home Assistant keeps trying to subscribe it over Bluetooth. If this stays, open Settings > Devices & services > CatMat and choose Reconfigure on this mat."
     },
     "commands_not_armed": {
-      "title": "{name}: controls are not enabled",
-      "description": "The mat is online, but Home Assistant could not reach it over Bluetooth to enable its controls after it reconnected. Its Wi-Fi module only passes commands to the heater after that step. Check that a Bluetooth adapter or proxy is in range, then press Refresh on the mat."
+      "title": "{name}: controls do not work",
+      "description": "The mat is online and its readings are live, but Home Assistant cannot reach it over Bluetooth. The mat's Wi-Fi module passes commands to the heater only after a short Bluetooth visit, which it needs again after every reconnect. Home Assistant keeps trying by itself. Check that a Bluetooth adapter or proxy is in range of the mat, and that no phone is connected to it."
     }
   }
 }

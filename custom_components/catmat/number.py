@@ -55,9 +55,8 @@ NUMBERS = (
         native_min_value=MIN_HOURS,
         native_max_value=MAX_HOURS,
         native_step=1,
-        # The mat reports hours and minutes; whole hours are what can be set. 00:00 = no timer.
-        # Clamp < 1 h remaining (e.g. 0 h 45 min) to MIN_HOURS so the state stays within 1..23.
-        value_fn=lambda s: max(MIN_HOURS, s.timer_hours) if s.timer_remaining_minutes else None,
+        # Rounded up, so a timer set to 7 h does not read 6 a moment later. The last minute of a run still counts as 1 h.
+        value_fn=lambda s: max(MIN_HOURS, s.timer_hours_up) if s.running or s.timer_total else None,
         set_fn=lambda d, v: d.async_set_timer(v),
     ),
     CatMatNumberDescription(

@@ -1,4 +1,4 @@
-# CatMat — integration ⇄ card contract
+# CatMat: integration and card contract
 
 The `catmat` Home Assistant integration (domain `catmat`, `custom_components/catmat/`) exposes one HA device per mat.
 The Lovelace card (`custom:catmat-card`, file `custom_components/catmat/www/catmat-card.js`, auto-registered by the
@@ -7,38 +7,57 @@ Both sides MUST keep these keys stable. All entities use `has_entity_name = True
 
 | Platform | translation_key | What | Values / units | Category |
 |---|---|---|---|---|
-| climate | `mat` (entity name = device name) | heating on/off + target + measured temp | `hvac_modes: [off, heat]`; native °C, `min_temp 27`, `max_temp 55`, `target_temperature_step 1`; `current_temperature` = measured (status byte 5); HA converts to °F for imperial users | — |
-| switch | `fast_heat` | Fast-Heat mode toggle (`55AA04`) | on/off | — |
-| switch | `sleep_mode` | Sleep mode toggle (`55AA06`) | on/off | — |
-| number | `timer` | auto-off timer (`55AA05` sets it); shows the whole hours **remaining** (status byte 9 counts down; `< 1 h` remaining clamps to `1`) | 1–23 h, step 1 | — |
-| sensor | `timer_remaining` | remaining auto-off time (status bytes 9:10, live-verified countdown) | minutes, `device_class: duration`; `unknown` when not reported | — |
-| switch | `schedule` | schedule enabled (`55AA08` E byte) | on/off | config |
-| time | `schedule_start` | schedule start time | HH:MM | config |
-| number | `schedule_duration` | schedule length | 1–23 h | config |
-| select | `schedule_repeat` | schedule repeat | options `once`, `daily` | config |
-| number | `sleep_stage_1`…`sleep_stage_4` | Sleep-mode stage temperatures (`55AA11`) | 27–54 °C | config |
-| select | `display_unit` | unit shown on the mat's own controller (`55AA03`) | `celsius`, `fahrenheit` | config |
-| binary_sensor | `connected` | mat's MQTT session to HA is open | connectivity | diagnostic |
-| binary_sensor | `controls_ready` | commands reach the heater: the Wi-Fi module was armed over Bluetooth after the current connect | on/off | diagnostic |
-| button | `refresh` | ask the mat for fresh status (`55AA07`) | — | diagnostic |
+| climate | `mat` (entity name = device name) | heating on/off, target and measured temperature | `hvac_modes: [off, heat]`; native °C, `min_temp 27`, `max_temp 55`, step 1; HA converts to °F for imperial users | |
+| switch | `fast_heat` | Fast heat: 55 °C, the mat's own boost | on/off; attribute `returns_to`: the target afterwards, integer °C | |
+| switch | `sleep_mode` | Sleep: steps down through the four stages, 8 h | on/off | |
+| number | `timer` | how long a run lasts, in whole hours rounded **up**. Off: the length of the next manual run. On: hours left | 1–23 h, step 1 | |
+| sensor | `timer_remaining` | minutes left in the current run; `unknown` while off; `0` in the last minute | minutes, `device_class: duration` | |
+| sensor | `temperature` | measured temperature, steadied; `unknown` while off (the mat does not measure then) | temperature, `state_class: measurement` | |
+| switch | `schedule` | schedule on/off | on/off | config |
+| time | `schedule_start` | schedule start | HH:MM | config |
+| number | `schedule_duration` | schedule length | 1–23 h; `unknown` when never set | config |
+| select | `schedule_repeat` | schedule repeat | `once`, `daily` | config |
+| number | `sleep_stage_1`…`sleep_stage_4` | Sleep temperatures | 27–54 °C | config |
+| select | `display_unit` | unit on the mat's own display | `celsius`, `fahrenheit` | config |
+| sensor | `connection` | how the mat is reached, one word | enum, see below | diagnostic |
+| sensor | `last_power_cut` | when the mat last lost power | timestamp; attributes `power_back` (ISO time) and `settings_restored` (bool) | diagnostic |
+| binary_sensor | `connected` | the mat is talking to Home Assistant right now; never unavailable | connectivity | diagnostic |
+| binary_sensor | `controls_ready` | commands reach the heater, proven by an answered status request | on/off | diagnostic |
+| button | `refresh` | ask for fresh status; also retries the controls at once | | diagnostic |
+
+`connection` values
+
+| Value | Meaning | Other entities |
+|---|---|---|
+| `online` | talking, controls work | live |
+| `enabling` | talking; controls are being switched on (normally 1 to 3 s after a reconnect) | live |
+| `no_controls` | talking, but controls could not be switched on over Bluetooth; it keeps trying | live |
+| `reconnecting` | nothing heard for 20 s, or the link just dropped | last values, for at most 2 min |
+| `no_wifi` | gone for over 2 min, but its Bluetooth is heard: it has power | `unavailable` |
+| `no_power` | gone for over 2 min and Bluetooth is silent too | `unavailable` |
+| `offline` | gone, and Home Assistant has no Bluetooth to tell which | `unavailable` |
 
 State rules the card relies on
-- Every entity is `unavailable` while the mat is not connected. Never show stale values as live: when `connected` is off,
-  the card shows an offline state and disables controls.
-- Commands update state optimistically for at most 3 s; an in-flight non-matching status frame within 0.8 s refreshes
-  non-command fields without flickering the optimistic value, and a matching frame (or any frame after 0.8 s) replaces
-  it with truth.
-- `controls_ready` off while `connected` is on means commands are not reaching the heater yet (arming over
-  Bluetooth runs automatically after each reconnect, and also triggers automatically if 2 post-command status frames
-  fail to confirm a command). The card shows a quiet "Enabling controls…" banner with Retry; it must not hide live
-  status.
-- `climate.hvac_action` is `heating` when on and `current_temperature < temperature`, `idle` when on and
-  `current_temperature >= temperature`, and `off` when paused (inferred from running + temperatures; the mat reports no
-  separate "element energised" bit).
+- **Changes are followed to the mat's answer.** A service call returns once the mat confirmed the change (normally 0.1 to
+  0.6 s) and fails with a readable message when it did not within 20 s. The new value shows at once meanwhile. A call made
+  while the link is `reconnecting` or `enabling` waits for it inside the same 20 s. A newer change of the same thing
+  replaces the older one, whose call then ends without an error.
+- **No reading while off.** `current_temperature` and `temperature` are empty while the mat is off, and for the first
+  seconds of a run.
+- `hvac_action`: `off`; `heating` while warming up to the target; `idle` while holding it. The one-degree saw-tooth of the
+  mat's own thermostat does not flip it, nor the measured temperature.
+- Target, timer, schedule and Sleep temperatures can be changed while the mat is off.
+- Turning on `fast_heat` or `sleep_mode` while the mat is off starts the mat in that mode. The two exclude each other.
+  When Fast heat ends or is turned off, the target returns to what it was before. When Sleep is turned off, the mat puts
+  target and timer back itself.
+- After a power cut the integration puts the schedule, the clock and the display unit back. It never starts heating.
+- After a Home Assistant restart everything is `unavailable` until the mat's first status (a few seconds).
 
 Card config
 ```yaml
 type: custom:catmat-card
 entity: climate.heated_bed   # the climate entity; everything else is discovered from its device
 name: Heated bed             # optional override
+image: data:image/webp;...   # optional own picture, made by the editor
+image_fit: contain           # or cover
 ```
