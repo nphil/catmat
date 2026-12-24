@@ -7,7 +7,7 @@ from enum import StrEnum
 from homeassistant.const import Platform
 
 DOMAIN = "catmat"
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 
 PLATFORMS: list[Platform] = [
     Platform.BINARY_SENSOR,
@@ -65,6 +65,7 @@ LOOK_WAITS = (0.4,) * 25  # between the status requests while the mat measures
 # ends when so many reports in a row agree to one degree, but not before this many seconds. Warmth shows only after 8 s.
 LOOK_SAMPLES = 4
 LOOK_AT_LEAST = 1.4
+LOOK_UNSEEN = 40.0  # a look that failed and the switching off after it; a mat that is on for longer is shown as on
 READING_LASTS = 900.0  # after the mat was switched off, or beyond the time of the next look
 FIRST_READING_WITHIN = 2.0  # until then a new run may still show the reading of the last one
 STEADY_AFTER = 60.0  # one degree beside the shown reading counts once it lasted this long

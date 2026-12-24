@@ -195,10 +195,12 @@ async def test_wildcard_subscription_covers_the_command_topic(server) -> None:
 
 @pytest.mark.parametrize("qos", [0, 1, 2])
 async def test_client_publish_is_delivered_once_and_acknowledged(server, qos) -> None:
-    broker, _link, rec = server
+    broker, link, rec = server
     client, _ = await _client(broker)
     client.publish(STATUS, b"\xaa\x55\x01", qos=qos, packet_id=42)
     if qos == 1:
+        assert await client.read_packet() == (4, 0, b"\x00\x2a")
+        client.publish(STATUS, b"\xaa\x55\x01", qos=1, packet_id=42, dup=True)  # old news, but acknowledged, or it never ends
         assert await client.read_packet() == (4, 0, b"\x00\x2a")
     if qos == 2:
         assert await client.read_packet() == (5, 0, b"\x00\x2a")  # PUBREC
@@ -209,6 +211,7 @@ async def test_client_publish_is_delivered_once_and_acknowledged(server, qos) ->
     await client.ping()
     messages = [e for e in rec.events if e[0] == "message"]
     assert messages == [("message", STATUS, b"\xaa\x55\x01")]
+    assert link.repeats == (1 if qos else 0)
 
 
 async def test_pingreq_pingresp_and_clean_disconnect(server) -> None:

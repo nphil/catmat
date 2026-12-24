@@ -1,15 +1,16 @@
 # Handoff: where things stand
 
-Updated 2026-12-23. Details of the owner's installation (addresses, dashboard, router policy) are not in this public
+Updated 2026-12-24. Details of the owner's installation (addresses, dashboard, router policy) are not in this public
 repository but in HomeLabber: `homelabber://docs/homeassistant-heated-cat-bed`.
 
 ## Current version
 
-**0.7.0**, installed through the Marketplace. 0.5.0 rebuilt the integration around measured behaviour of the real mat. 0.6.0
+**0.7.1**, installed through the Marketplace. 0.5.0 rebuilt the integration around measured behaviour of the real mat. 0.6.0
 shows the bed's temperature while it is off ("Measure while off", 10 minutes in this installation) and has a card built around
 that temperature. 0.7.0 adds the action `catmat.warm_up` and the card's "too cold" row and page for an automation that uses it
-(the owner's own one is described in HomeLabber). [architecture.md](architecture.md) and [card/DESIGN.md](../card/DESIGN.md)
-describe both as they are now. Rollback version: v0.6.0 (reads the same entry and the same `.storage/catmat.<entry id>`).
+(the owner's own one is described in HomeLabber). 0.7.1 ends the false flashes of `heat` around a quick look, which made that
+automation wait longer; the card is unchanged. [architecture.md](architecture.md) and [card/DESIGN.md](../card/DESIGN.md)
+describe both as they are now. Rollback version: v0.7.0 (reads the same entry and the same `.storage/catmat.<entry id>`).
 
 The repository was replaced by a fresh one with a cleaned history on 2026-12-23. Never merge or push a commit from an older
 copy: its files carry private details. The hardware addresses in docs and tests are made up on purpose.
@@ -27,6 +28,7 @@ copy: its files carry private details. The hardware addresses in docs and tests 
 | Temperature 122 or 131 °F after Fast heat | the mat does not return to the old target | target put back, only downwards |
 | Timer 255:59, `unknown` in the last minute, 7 h shown as 6 | raw values passed on | cleaned up |
 | 84 °F shown for an hour and a half while the bed had cooled to 72 °F | the mat does not measure while off, it repeats its last reading | that number is never shown; a two-second quick look reads the true one |
+| `heat` for 9 ms while the bed was off, twice in a morning (0.7.0) | a quick look that failed left the mat on until it was told to stop; an old "on" was sent again after the look | shown as off until it is off; a report that comes again is acknowledged and ignored (`counts.repeats` in the diagnostics) |
 
 ## Next step
 

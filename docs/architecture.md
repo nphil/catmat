@@ -40,6 +40,10 @@ reports, not by the socket:
 
 Nothing old is shown after a Home Assistant restart: entities stay `unavailable` until the first report.
 
+On a poor link the mat sends a report again (QoS 1, DUP flag) when newer ones have long arrived. `broker.py` acknowledges it
+and goes no further: it would undo what the newer ones said, and pass for the answer to a status request. `counts.repeats` in
+the diagnostics says how many there were.
+
 ## The control path (`controls.py`)
 
 After every connect the mat subscribes to its command topic by itself, in several rounds about a second apart. **A message
@@ -96,6 +100,9 @@ look that is about to send its "off", and only a start after that counts.
 row agree to one degree, off. The mat corrects the reading of its last run within 0.8 s, and warmth shows only after 8 s
 (measured), so the two seconds warm nothing. What keeps it harmless:
 
+- Nobody sees it. The look is a change that shows the mat as off, and when it fails (`_left_on`), the mat is shown as off until
+  it is switched off. After 40 s without success it really heats and is shown as on. This matters to automations: "off for 30
+  minutes" starts again with every flash of `heat`.
 - Not while the mat is on, while something else is under way, or within two minutes of the schedule's start.
 - `memory.looking` is on disk before the start frame goes out. If the connection or Home Assistant goes away in between, the
   mat is switched off at the first report afterwards, unless a scheduled run has begun meanwhile.

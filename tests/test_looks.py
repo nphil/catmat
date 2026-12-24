@@ -143,6 +143,35 @@ async def test_a_start_by_the_user_during_a_look_stays_on(hass, entry, mat, monk
     assert hass.states.get("climate.mat").state == "heat"
 
 
+async def test_a_look_that_fails_is_not_seen_as_heating_either(hass, entry, mat, monkeypatch) -> None:
+    """The mat is still on when the look gives up, and for a moment nobody has told it to stop."""
+    monkeypatch.setattr(mat_module, "LOOK_AT_LEAST", 60)
+    monkeypatch.setattr(mat_module, "COMMAND_TIMEOUT", 0.7)
+    await bring_online(hass, entry, mat)
+    before = hass.states.get("climate.mat").last_changed
+    changes = async_capture_events(hass, EVENT_STATE_CHANGED)
+    await _measure(hass)
+    await until(lambda: any("look failed" in event for event in entry.runtime_data.events))
+    await _looks(entry, mat, 1)
+    assert not mat.running
+    assert {e.data["new_state"].state for e in changes if e.data["entity_id"] == "climate.mat"} <= {"off"}
+    assert not [e for e in changes if e.data["entity_id"] == "sensor.mat_timer_remaining"]
+    assert hass.states.get("climate.mat").last_changed == before  # "off for 30 minutes" goes on counting
+
+
+async def test_a_report_that_is_sent_again_does_not_switch_anything_on(hass, entry, mat) -> None:
+    """Over a poor connection the mat repeats a report from the middle of a look when that is long over."""
+    await bring_online(hass, entry, mat)
+    await _measure(hass)
+    await until(lambda: mat.running)
+    old = mat.frame()
+    await _looks(entry, mat, 1)
+    changes = async_capture_events(hass, EVENT_STATE_CHANGED)
+    mat.publish(mat.status_topic, old, qos=1, packet_id=1, dup=True)
+    await asyncio.sleep(0.2)
+    assert not changes
+
+
 async def test_a_lost_connection_during_a_look_does_not_leave_the_mat_on(hass, entry, mat, monkeypatch) -> None:
     monkeypatch.setattr(mat_module, "LOOK_AT_LEAST", 0.5)
     monkeypatch.setattr(mat_module, "COMMAND_TIMEOUT", 0.7)
@@ -155,6 +184,21 @@ async def test_a_lost_connection_during_a_look_does_not_leave_the_mat_on(hass, e
     await bring_online(hass, entry, mat)
     await until(lambda: not mat.running)
     assert mat.commands() == LOOK
+
+
+async def test_a_mat_that_nobody_can_switch_off_after_a_look_is_shown_as_on(hass, entry, mat, clock, monkeypatch) -> None:
+    """For a moment that is nobody's business. Then it really heats, and saying "off" would be a lie."""
+    monkeypatch.setattr(mat_module, "LOOK_AT_LEAST", 60)
+    monkeypatch.setattr(mat_module, "COMMAND_TIMEOUT", 0.7)
+    await bring_online(hass, entry, mat)
+    await _measure(hass)
+    await until(lambda: mat.running)
+    await mat.go_offline()
+    await until(lambda: any("look failed" in event for event in entry.runtime_data.events))
+    await clock.jump(30)
+    assert hass.states.get("climate.mat").state == "off"
+    await clock.jump(15)
+    assert hass.states.get("climate.mat").state == "heat"
 
 
 async def test_a_restart_during_a_look_does_not_leave_the_mat_on(hass, entry, mat, monkeypatch) -> None:

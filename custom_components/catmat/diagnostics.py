@@ -48,7 +48,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: CatMatC
         "status": asdict(status) if status is not None else None,
         "memory": asdict(device.memory.data),
         "bluetooth": {"seconds_ago": round(monotonic() - heard.time), "rssi": heard.rssi} if heard else None,
-        "counts": dict(device.counts),
+        "counts": {**device.counts, "repeats": device.link.repeats},
         "events": list(device.events),
         "broker": {
             "listening": broker.running if broker else False,

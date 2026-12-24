@@ -45,7 +45,8 @@ State rules the card relies on
   replaces the older one, whose call then ends without an error.
 - **The mat measures only while it is on.** While off it repeats the reading of its last run for hours, so that number is
   never shown. With `quick_look` the integration switches it on for about two seconds at that interval, reads, and
-  switches it off. Nobody sees this as heating: `climate` stays `off`. Without it the last live reading counts for 15
+  switches it off. Nobody sees this as heating: `climate` stays `off`, also when a look fails (only a mat that cannot be
+  switched off for 40 s is shown as on). Without it the last live reading counts for 15
   minutes after a run. `climate.current_temperature` is always the same as `temperature`.
 - `hvac_action`: `off`; `heating` while warming up to the target; `idle` while holding it. The one-degree saw-tooth of the
   mat's own thermostat does not flip it, nor the measured temperature.

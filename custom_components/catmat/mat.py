@@ -38,6 +38,7 @@ from .const import (
     HOLD,
     LOOK_AT_LEAST,
     LOOK_SAMPLES,
+    LOOK_UNSEEN,
     LOOK_WAITS,
     READING_LASTS,
     STALE_AFTER,
@@ -255,6 +256,8 @@ class CatMatDevice:
         if view is not None:
             for change in self._changes.values():
                 view = change.apply(view)
+            if self._left_on(view) and monotonic() - self._looked < LOOK_UNSEEN:
+                view = replace(view, running=False)
         self.view = view
         for change in self._changes.values():
             change.wake.set()
@@ -456,9 +459,9 @@ class CatMatDevice:
 
     def _next_job(self, status: MatStatus) -> Callable[[], Awaitable[None]] | None:
         memory = self.memory.data
-        if memory.looking and "run" not in self._changes:  # something went wrong during a look
-            if status.running and not protocol.schedule_is_on(status):
-                return lambda: self._async_power(False)
+        if self._left_on(status):
+            return lambda: self._async_power(False)
+        if "run" not in self._changes:
             memory.looking = False
         clock_is_wrong = protocol.clock_is_wrong(status, dt_util.now())
         if self._clock_is_due(status) and monotonic() - self._last_clock_sync > CLOCK_SYNC_MIN_INTERVAL:
@@ -540,11 +543,16 @@ class CatMatDevice:
         busy = status.running or self._changes or memory.fast or memory.restoring or memory.usual_hours is not None
         return not busy and not protocol.schedule_is_near(status)
 
+    def _left_on(self, status: MatStatus) -> bool:
+        """A look went wrong, and the mat is still on because of it. A scheduled run that began meanwhile is none of that."""
+        looking = self.memory.data.looking and "run" not in self._changes
+        return looking and status.running and not protocol.schedule_is_on(status)
+
     async def _async_look(self) -> None:
         """Switch the mat on for the two seconds it takes to measure. The entities keep showing it as off.
 
-        `looking` is on disk before the mat is on. Whatever goes wrong in between, `_next_job` switches it off again.
-        A command of the user replaces the look, and then nothing is switched off.
+        `looking` is on disk before the mat is on. Whatever goes wrong in between, `_next_job` switches it off again, and
+        until then `_notify` hides it. A command of the user replaces the look, and then nothing is switched off.
         """
         self._looked = monotonic()
         self.memory.data.looking = True

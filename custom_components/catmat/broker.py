@@ -149,6 +149,7 @@ class DeviceLink:
         self.connects = 0  # accepted CONNECTs, ever
         self.subscribes = 0  # accepted SUBSCRIBEs that cover the command topic, ever
         self.subscribed_at = 0.0  # when the last SUBSCRIBE came, or the connection, on the monotonic clock
+        self.repeats = 0  # messages that came a second time and were not passed on, ever
 
     @property
     def connected(self) -> bool:
@@ -333,13 +334,21 @@ class _Session:
             raise _ProtocolError("invalid topic name")
         packet_id = reader.u16() if qos else 0
         payload = reader.rest()
-        _LOGGER.debug("PUBLISH in topic=%s qos=%d len=%d", topic, qos, len(payload))
+        again = bool(flags & 0x08)
+        _LOGGER.debug("PUBLISH in id=%d again=%s topic=%s qos=%d len=%d", packet_id, again, topic, qos, len(payload))
         deliver = True
         if qos == 2:
             deliver = packet_id not in self._qos2_pending
             self._qos2_pending.add(packet_id)
-        if deliver and self.link is not None:
-            _call(self.link.on_message, topic, payload)
+        elif qos == 1:
+            # The mat repeats a report when its acknowledgement takes over a second, for up to 30 s and also on its next
+            # connection. By then newer ones have been here, and an old "on" would undo them.
+            deliver = not again
+        if self.link is not None:
+            if deliver:
+                _call(self.link.on_message, topic, payload)
+            else:
+                self.link.repeats += 1
         if qos == 1:
             self.write(build_packet(PUBACK << 4, struct.pack("!H", packet_id)))
         elif qos == 2:
