@@ -37,12 +37,13 @@ connection, ten changes at once, Fast heat and Sleep on, off and stopped, card a
 minutes, and the too-cold automation from reading to run: it started 2 s after a look, 70 °F became 90 °F in 90 s, and the usual
 target and timer were back within a second after the stop. The card's switch, its three numbers and "Open Flow" were pressed live.
 
-0.7.1, live on 2026-12-24: in its first minute the mat sent 12 new reports and 4 repeats, and the repeats were ignored. A
-warm-up ran on through two restarts of Home Assistant.
+0.7.1, live on 2026-12-24, first two hours: all 1,173 new reports were used and all 6 repeats ignored. Three quick looks (77, 72 and
+68 °F, the mat on for 1.6 to 4.2 s each) never showed as `heat`. A warm-up ran on through two restarts of Home Assistant, and the
+mat confirmed the usual timer 0.4 s after it had ended.
 
 Verified in tests only: putting the settings back after a power cut (after the next real one `sensor.…_last_power_cut` should say
-`settings_restored: true`), the usual target and timer coming back when Home Assistant was restarted during a warm-up, and the
-schedule taking one over.
+`settings_restored: true`), the usual target coming back when Home Assistant was restarted during a warm-up (in the live run both
+targets were the same), a quick look that fails staying hidden, and the schedule taking a warm-up over.
 
 The controller stays closed and on stock firmware. [Closed-case evidence](hardware.md#firmware-dumps--esphome-feasibility):
 no verified installer, backup or recovery method. The manufacturer is not an option. What would reopen this is an
