@@ -37,11 +37,12 @@ Conventions
   nothing. The mat keeps every topic it was ever given (also old ones) and obeys on any of them.
 - The mat **reports every 6.03 s** by itself (24 bytes, trailer `BB`). It answers every command and every request
   `55AA070000CC` with a report after 0.1 to 0.6 s, so an answered request proves the path.
-- **It repeats a report (QoS 1) that was not acknowledged within a second**, once a second until the PUBACK arrives. Seen on
-  2026-12-24: after 11 s without contact the same report came six times within half a second, and an old "on" came 3.2 s
-  after a quick look had ended with "off". A poor Wi-Fi link does it, and so does a Home Assistant that is busy starting.
-  According to the module's MQTT client (`esp-mqtt` in IDF v5.3.2, `mqtt_resend_queued`) repeats carry the DUP flag, first
-  copies never do, and it goes on for up to 30 s, also over the next connection.
+- **It repeats a report (QoS 1) that was not acknowledged within a second**, once a second until the PUBACK arrives, for up to
+  30 s. A repeat can also come over the next connection, without its first copy ever having arrived. Repeats carry the DUP
+  flag and first copies never do; message ids are random. Seen on 2026-12-24, and the same in the code of the module's MQTT
+  client (`esp-mqtt` in IDF v5.3.2, `mqtt_resend_queued`). After 11 s without contact one report came six times within half a
+  second, and an old "on" came 3.2 s after a quick look had ended with "off". A poor Wi-Fi link does it, and so does a Home
+  Assistant that is busy starting.
 - When Wi-Fi is lost the module says nothing and its TCP connection stays open. It retried every 60 s as shipped
   (`AT+CWRECONNCFG?` → `60,0`); CatMat sets `5,0`.
 
